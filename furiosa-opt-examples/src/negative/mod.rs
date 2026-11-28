@@ -21,6 +21,8 @@ pub mod fetch_lift;
 pub mod filter;
 pub mod generic_device;
 pub mod memset;
+pub mod pad;
+pub mod reinterpret;
 pub mod runtime_if;
 pub mod runtime_if_scalar;
 pub mod runtime_panic;

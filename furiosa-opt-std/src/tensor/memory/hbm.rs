@@ -429,19 +429,41 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorView<'l, D,
             chips: PhantomData,
         }
     }
+
+    /// Views a padded view's live cells alone, dropping one outermost padding factor from `Element`:
+    /// `m![L = 1 # 4, A]` as `m![A]`, one layer of a layer-major stack. The inverse of [`Self::pad`];
+    /// see [`TensorView::unpad`] for why it moves no cell.
+    #[primitive(HbmTensorView::unpad)]
+    pub fn unpad<Element2: M>(self) -> HbmTensorView<'l, D, Chip, Element2, B, Chips> {
+        config_pad(PadInput {
+            element: Element2::to_value(),
+            expected: Element::to_value(),
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        HbmTensorView {
+            inner: View {
+                inner: self.inner.inner,
+                window: self.inner.window.redeclare::<m![{ Chip }, { Element2 }]>(),
+                marker: PhantomData,
+            },
+            chips: PhantomData,
+        }
+    }
 }
 
 impl<'l, D: MaterializableScalar, Chip: M, Element: M, B: Backend, Chips>
     HbmTensorView<'l, D, Chip, Element, B, Chips>
 {
     /// Redistributes HBM chip slots by DMA: `shuffle_pattern[target] = source`.
-    /// Panics unless the pattern is a permutation of every position in `Chip`.
+    /// Panics unless the pattern is a permutation of every position in `Chip`, or unless the view is
+    /// at offset 0, a limit of today's lowering that a DMA from a tile's start can lift.
     #[primitive(HbmTensorView::hbm_chip_shuffle)]
     pub fn hbm_chip_shuffle<const CHIP_DIM: usize, const DMA: Dma>(
         self,
         dma: &mut DmaContext<{ DMA }, B>,
         shuffle_pattern: &[usize; CHIP_DIM],
     ) -> HbmTensor<D, Chip, Element, B> {
+        self.inner.assert_at_origin();
         assert_chip_shuffle_pattern(shuffle_pattern, Chip::SIZE);
         let mut shuffled: HbmTensor<D, Chip, Element, B> = HbmTensor::new();
 
@@ -827,5 +849,18 @@ mod tests {
             [3 * H::SIZE as i32 + 2, 3 * H::SIZE as i32 + 3],
             "row 3, then 2 columns in"
         );
+    }
+
+    /// An unpad of a tile names the cells under its outermost padding, which a reshape then regroups.
+    #[test]
+    fn unpadded_tile_reads_its_live_cells() {
+        axes![L = 4, X = 8, A = 4, B = 2];
+        let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
+        let tensor = HbmTensor::<i32, m![1], m![L, X], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..32));
+        let layer = tensor.view().tile::<m![L], 1, m![L = 1 # 4, X]>(2).unpad::<m![X]>();
+        // SAFETY: a layer's eight consecutive cells become four consecutive pairs.
+        let layer = unsafe { layer.reshape::<m![1], m![A, B]>() };
+        let got = layer.read(&device.tdma, |cells| cells.read().into_vec());
+        assert_eq!(got, (16..24).collect::<Vec<_>>());
     }
 }

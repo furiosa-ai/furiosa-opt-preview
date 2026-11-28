@@ -131,11 +131,13 @@ fn declared_domain<Domain: M>(index: IndexMapping<'_>) -> Mapping {
 
 impl<'d, D: Scalar, Chip: M, DstElement: M, B: Backend, Chips> HbmTensorViewMut<'d, D, Chip, DstElement, B, Chips> {
     /// Starts a scatter through `IndexedAxis`, writing `Payload` per index entry.
-    /// `Payload` describes one update entry, including padding.
+    /// `Payload` describes one update entry, including padding. Panics unless the view is at offset 0,
+    /// a limit of today's lowering that a DMA from a tile's start can lift.
     #[primitive(HbmTensorViewMut::scatter)]
     pub fn scatter<IndexedAxis: M, Payload: M>(
         self,
     ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Begin, B> {
+        self.inner.assert_at_origin();
         let payload = scatter_payload(&DstElement::to_value(), &IndexedAxis::to_value())
             .unwrap_or_else(|error| panic!("{error}"));
         validate_scatter_payload(&Payload::to_value(), &payload).unwrap_or_else(|error| panic!("{error}"));

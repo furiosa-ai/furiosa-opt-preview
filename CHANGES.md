@@ -50,7 +50,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   is dropped or kept in part. The output names the kept positions with the stream's own axes or
   renames them with new ones when the input holds no padding. It fills every output packet, so the stream goes wherever a
   `FixedPackets` stream does.
-
+- `HbmTensorView::unpad` drops an outermost padding factor, as `DmTensorView::unpad` does:
+  `tile::<m![L], 1, m![L = 1 # 4, A]>(at).unpad::<m![A]>()` is one layer of a layer-major stack,
+  at a compile-time or run-time `at`. A reshape of a tiled HBM view, which keeps the volume, now
+  compiles on the device too.
+- `DmTensorView::asymmetric_chip_slice` and `DmTensorView::asymmetric_cluster_slice` select from a
+  view as the owned tensor's methods do. The view must start at its tensor's offset 0.
+- `GatherPlan::to_dm_view(dma, destination)` gathers into an existing data-memory view and leaves
+  the rest of its tensor unchanged.
+- `DmTensorView::reinterpret::<D2, Element2>()` reads a view's bytes as another scalar without
+  moving them. `Element` cells of `D` and `Element2` cells of `D2` must span the same bytes, and
+  the view must not be a tile; tile the result to pick cells.
 - `to_vrf` and `to_vrf_view` support `i4` storage alongside `f32` and `i32`, including from
   finalized Vector Engine output. VRF operand reads still accept only `f32` and `i32`.
 - `#[bound(MAX)]` allows a device `for` loop to end at a value known only at run time, such as

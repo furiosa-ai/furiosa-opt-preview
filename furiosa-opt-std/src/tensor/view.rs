@@ -132,6 +132,17 @@ impl<E: M> Window<E> {
         crate::storage::window_base(&self.base_map, &self.offset)
     }
 
+    /// Whether a tile narrowed the window, even one starting at the base tensor's offset 0.
+    pub(crate) fn is_tiled(&self) -> bool {
+        self.offset != Index::new()
+    }
+
+    /// Whether the window starts where its base tensor does, as an operation that cannot follow a
+    /// view's offset requires.
+    pub(crate) fn at_origin(&self) -> bool {
+        self.window_base() == 0
+    }
+
     /// Element count of the base tensor.
     pub(crate) fn base_len(&self) -> usize {
         self.base_map.size()
@@ -196,6 +207,26 @@ impl<'l, D: Scalar, E: M, B: Backend, S> View<'l, D, E, B, S> {
             window: Window::new(),
             marker: PhantomData,
         }
+    }
+
+    /// Panics unless the view starts where its base tensor does, for an operation whose lowering
+    /// refuses a tiled input. The panic names the operation's call site.
+    #[track_caller]
+    pub(crate) fn assert_at_origin(&self) {
+        assert!(
+            self.window.at_origin(),
+            "this operation needs a view at offset 0, not a tile of one"
+        );
+    }
+
+    /// Panics if the view is a tile, for an operation that takes only a view of its whole tensor. The
+    /// panic names the operation's call site.
+    #[track_caller]
+    pub(crate) fn assert_untiled(&self) {
+        assert!(
+            !self.window.is_tiled(),
+            "this operation needs a whole view, not a tile of one"
+        );
     }
 }
 
@@ -406,6 +437,22 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorView<'l, D, E, B> {
         TensorView {
             inner: self.inner,
             window: self.window.reshape(),
+            marker: PhantomData,
+        }
+    }
+
+    /// Reads the whole view's bytes as `D2` cells laid out as `E2`, consuming `self`: a rewrap of the
+    /// same borrow under another scalar, no data copied.
+    ///
+    /// # Safety
+    ///
+    /// `E2` must lay out each `D2` cell where its bytes sit in `E`'s layout of `D`. The view must
+    /// not be a tile (asserted): a tile's padding has no layout in `D2`.
+    pub(crate) unsafe fn reinterpret<D2: Scalar, E2: M>(self) -> TensorView<'l, D2, E2, B> {
+        self.assert_untiled();
+        TensorView {
+            inner: B::reinterpret(self.inner),
+            window: Window::new(),
             marker: PhantomData,
         }
     }

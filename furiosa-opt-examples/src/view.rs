@@ -236,3 +236,133 @@ pub mod whole_view_mut {
         output.to_hbm(&mut device.tdma)
     }
 }
+
+/// One layer of a layer-major stack, named by its own axes: an unpad drops the tile's padding and a
+/// reshape regroups the live cells.
+pub mod layer_reshape {
+    use furiosa_opt_std::prelude::*;
+
+    axes![L = 4, A = 512, B = 8, X = 2, Y = 256];
+
+    /// The layer of `stack` at [`LAYER`], with `A` regrouped as `X, Y`.
+    pub const LAYER: usize = 2;
+
+    #[device(chip = 1)]
+    pub fn view_layer_reshape(
+        device: &mut Device,
+        stack: &HbmTensor<i32, m![1], m![L, A, B]>,
+    ) -> HbmTensor<i32, m![1], m![X, Y, B]> {
+        let layer = stack
+            .view()
+            .tile::<m![L], 1, m![L = 1 # 4, A, B]>(LAYER)
+            .unpad::<m![A, B]>();
+        // SAFETY: `X, Y` regroups the layer's `A` in order.
+        let layer = unsafe { layer.reshape::<m![1], m![X, Y, B]>() };
+        layer
+            .to_dm::<m![X], m![Y], m![B]>(&mut device.tdma)
+            .to_hbm(&mut device.tdma)
+    }
+
+    /// Every layer of `stack` through [`view_layer_reshape`]'s unpad and reshape, picked by the loop's
+    /// runtime index and written back to its own layer of the output.
+    #[device(chip = 1)]
+    pub fn view_layer_reshape_loop(
+        device: &mut Device,
+        stack: &HbmTensor<i32, m![1], m![L, A, B]>,
+    ) -> HbmTensor<i32, m![1], m![L, X, Y, B]> {
+        let mut output = HbmTensor::<i32, m![1], m![L, X, Y, B]>::new();
+        for at in 0..L::SIZE {
+            let layer = stack
+                .view()
+                .tile::<m![L], 1, m![L = 1 # 4, A, B]>(at)
+                .unpad::<m![A, B]>();
+            // SAFETY: `X, Y` regroups the layer's `A` in order.
+            let layer = unsafe { layer.reshape::<m![1], m![X, Y, B]>() };
+            layer.to_dm::<m![X], m![Y], m![B]>(&mut device.tdma).view().to_hbm_view(
+                &mut device.tdma,
+                output.view_mut().tile::<m![L], 1, m![L = 1 #{!} 4, X, Y, B]>(at),
+            );
+        }
+        output
+    }
+}
+
+/// Structs that hold views of tensors they borrow, so a second name for a tensor needs no second
+/// owner of its bytes.
+pub mod borrowed {
+    use furiosa_opt_std::prelude::*;
+
+    axes![A = 512, B = 8];
+
+    type Rows = HbmTensor<i32, m![1], m![A, B]>;
+    type RowsView<'a> = HbmTensorView<'a, i32, m![1], m![A, B]>;
+
+    /// A computation whose output type names no lifetime of its receiver.
+    pub trait Module<I> {
+        type Output;
+        fn forward(&self, device: &mut Device, input: I) -> Self::Output;
+    }
+
+    /// A module that owns its weight.
+    #[derive(DeviceSend)]
+    pub struct Dense {
+        pub weight: Rows,
+    }
+
+    /// The weight as a later step reads it, borrowed from its [`Dense`].
+    pub struct Flat<'a> {
+        weight: RowsView<'a>,
+    }
+
+    /// Implemented on the borrow, so the output may borrow the module.
+    impl<'a> Module<()> for &'a Dense {
+        type Output = Flat<'a>;
+
+        fn forward(&self, _: &mut Device, _: ()) -> Flat<'a> {
+            Flat {
+                weight: self.weight.view(),
+            }
+        }
+    }
+
+    /// Two lists a step reads, owned (`V = Rows`) or lent as views.
+    pub struct Copies<V> {
+        send: V,
+        receive: V,
+    }
+
+    impl Copies<Rows> {
+        /// Both lists as views, for a step that only reads them.
+        fn lent(&self) -> Copies<RowsView<'_>> {
+            Copies {
+                send: self.send.view(),
+                receive: self.receive.view(),
+            }
+        }
+    }
+
+    fn copy(device: &mut Device, rows: RowsView<'_>) -> Rows {
+        rows.to_dm::<m![A / 256], m![A % 256], m![B]>(&mut device.tdma)
+            .to_hbm(&mut device.tdma)
+    }
+
+    /// Reads the weight through the module's borrowed output.
+    #[device(chip = 1)]
+    pub fn view_borrowed_output(device: &mut Device, dense: &Dense) -> Rows {
+        let flat = dense.forward(device, ());
+        copy(device, flat.weight)
+    }
+
+    /// Lends a struct of owned lists to two steps, the second reading what the first read.
+    #[device(chip = 1)]
+    pub fn view_lent_struct(device: &mut Device, send: &Rows, receive: &Rows) -> (Rows, Rows) {
+        let owned = Copies {
+            send: copy(device, send.view()),
+            receive: copy(device, receive.view()),
+        };
+        let first = owned.lent();
+        let _ = copy(device, first.send);
+        let second = owned.lent();
+        (copy(device, second.send), copy(device, second.receive))
+    }
+}

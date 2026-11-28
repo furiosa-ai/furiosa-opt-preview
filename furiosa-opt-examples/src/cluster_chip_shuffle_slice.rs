@@ -56,6 +56,29 @@ pub fn cluster_slice(
     sliced.to_hbm(&mut device.tdma)
 }
 
+/// [`cluster_slice`] from a view of the whole tensor.
+#[device(chip = 4)]
+pub fn view_cluster_slice(
+    device: &mut Device,
+    hbm_tensor: &HbmTensor<i32, m![A / 4 % 4], m![A / 16, A % 4, B]>,
+) -> HbmTensor<i32, m![A / 4 % 4], m![A / 16, A % 4, B / 1024, B % 512]> {
+    let hbm_tensor = hbm_tensor.to_hbm::<_, m![B, A % 4, A / 16]>(&mut device.tdma);
+    // `B / 512 % 2` leads `Element`, for the reason given in `chip_slice`.
+    let dm_tensor: DmTensor<
+        i32,
+        m![A / 4 % 4],
+        m![A / 2 % 2],
+        m![B % 16, B / 16 % 16],
+        m![B / 512 % 2, B / 1024, B / 256 % 2, A % 2, A / 16],
+    > = hbm_tensor.to_dm(&mut device.tdma);
+
+    let sliced: DmTensor<i32, _, _, _, m![B / 1024, B / 256 % 2, A % 2, A / 16]> = dm_tensor
+        .view()
+        .asymmetric_cluster_slice::<m![B / 512 % 2], _>(&mut device.sub, &[1, 0]);
+
+    sliced.to_hbm(&mut device.tdma)
+}
+
 /// Selects one local axis position per cluster with Tensor DMA.
 #[device(chip = 4)]
 pub fn dma_cluster_slice(

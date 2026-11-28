@@ -52,3 +52,45 @@ async fn test_scatter_minimal() -> eyre::Result<()> {
 
     Ok(())
 }
+
+/// Each gather writes its own half of the destination, and neither overwrites the other.
+#[tokio::test]
+async fn test_gather_into_view() -> eyre::Result<()> {
+    use furiosa_opt_examples::scatter_gather::{A, D, G, K, gather_into_view};
+
+    let mut device = Device::new(gather_into_view.topology())?;
+    let table: HbmTensor<bf16, m![1], m![K, D]> = HostTensor::<bf16, m![K, D]>::from_vec(
+        (0..<m![K, D]>::SIZE)
+            .map(|i| bf16::from_f32((i / D::SIZE) as f32))
+            .collect::<Vec<_>>(),
+    )
+    .to_hbm(&mut device.pdma)
+    .await?;
+    // The first half reads rows in order, the second in reverse.
+    let rows = |half: usize, g: usize| if half == 0 { g } else { K::SIZE - 1 - g };
+    let entry_bytes = D::SIZE * std::mem::size_of::<bf16>();
+    let mut indices = Vec::new();
+    for half in 0..A::SIZE {
+        let offsets = (0..G::SIZE)
+            .map(|g| (rows(half, g) * entry_bytes) as i32)
+            .collect::<Vec<_>>();
+        indices.push(
+            HostTensor::<i32, m![G]>::from_vec(offsets)
+                .to_hbm::<m![1], m![G]>(&mut device.pdma)
+                .await?,
+        );
+    }
+
+    let output = launch(gather_into_view, (&mut device, &table, &indices[0], &indices[1])).await?;
+
+    let expected = (0..A::SIZE)
+        .flat_map(|half| {
+            (0..G::SIZE).flat_map(move |g| std::iter::repeat_n(bf16::from_f32(rows(half, g) as f32), D::SIZE))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        output.to_host::<m![A, G, D]>(&mut device.pdma).await?.into_vec(),
+        expected
+    );
+    Ok(())
+}

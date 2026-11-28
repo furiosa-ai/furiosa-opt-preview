@@ -16,19 +16,24 @@
 //!
 //! IndexedByteOffsets
 //!     ├── sparse_prefix                   →  Prefixed<IndexedByteOffsets>
-//!     └── to_dm                           →  DmTensor
+//!     ├── to_dm                           →  DmTensor
+//!     └── to_dm_view                      →  writes an existing DmTensorViewMut
 //!
 //! IndexedPositions
-//!     └── to_dm                           →  DmTensor
+//!     ├── to_dm                           →  DmTensor
+//!     └── to_dm_view                      →  writes an existing DmTensorViewMut
 //!
 //! Prefixed<IndexedByteOffsets>
-//!     └── to_dm                           →  DmTensor
+//!     ├── to_dm                           →  DmTensor
+//!     └── to_dm_view                      →  writes an existing DmTensorViewMut
 //! ```
 //!
 //! An index is supplied once: `Begin` is the only stage the two `by_*` steps apply to, and nothing
 //! returns to it. `sparse_prefix` takes a runtime length, and only the byte-offset stage carries
 //! it, so an SPM index always gathers its whole domain. Its `to_dm` is written over any indexed
 //! stage, but `Prefixed<IndexedPositions>` has no producer.
+//!
+//! A `to_dm_view` writes the view's cells and leaves the rest of its tensor as it was.
 //!
 //! Every `to_dm` writes DM, so it checks the destination tail against the write granularity, which
 //! is [`super::layout`]'s rule.
@@ -379,6 +384,18 @@ impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, Domain: M
         self.materialize(dma, None)
     }
 
+    /// Gathers into `destination`, leaving the rest of its tensor as it was.
+    #[primitive(GatherPlan::to_dm_view)]
+    pub fn to_dm_view<Cluster: M, Slice: M, Element: M>(
+        self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        destination: DmTensorViewMut<'_, D, Chip, Cluster, Slice, Element, B>,
+    ) where
+        D: MaterializableScalar,
+    {
+        write_view(self.to_dm(dma), destination);
+    }
+
     /// Limits each chip's gathered entries to `valid_length`, in `Domain` order; zero or less writes none.
     /// All indices must remain valid: DMA may execute past the prefix, and the CPU validates the whole list.
     #[primitive(GatherPlan::sparse_prefix)]
@@ -421,6 +438,18 @@ impl<
     {
         self.materialize(dma, None)
     }
+
+    /// Gathers into `destination`, leaving the rest of its tensor as it was.
+    #[primitive(GatherPlan::to_dm_view)]
+    pub fn to_dm_view<Cluster: M, Slice: M, Element: M>(
+        self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        destination: DmTensorViewMut<'_, D, Chip, Cluster, Slice, Element, B>,
+    ) where
+        D: MaterializableScalar,
+    {
+        write_view(self.to_dm(dma), destination);
+    }
 }
 
 impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, Source: IndexSource<B>, Stage, B: Backend>
@@ -448,6 +477,27 @@ where
         };
         plan.materialize(dma, Some(requested))
     }
+
+    /// Gathers into `destination`, leaving the rest of its tensor as it was; the
+    /// view's entries past the prefix are unspecified, as [`Self::to_dm`]'s are.
+    #[primitive(GatherPlan::to_dm_view)]
+    pub fn to_dm_view<Cluster: M, Slice: M, Element: M>(
+        self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        destination: DmTensorViewMut<'_, D, Chip, Cluster, Slice, Element, B>,
+    ) where
+        D: MaterializableScalar,
+    {
+        write_view(self.to_dm(dma), destination);
+    }
+}
+
+/// Copies a gather's result into the view it was placed for.
+fn write_view<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>(
+    gathered: DmTensor<D, Chip, Cluster, Slice, Element, B>,
+    mut destination: DmTensorViewMut<'_, D, Chip, Cluster, Slice, Element, B>,
+) {
+    destination.inner.transpose(gathered.inner.view(), true);
 }
 
 fn indexed_axis_stride<D: Scalar>(payload: &GatherPayload) -> NonZeroUsize {

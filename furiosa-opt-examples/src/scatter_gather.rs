@@ -106,6 +106,32 @@ pub fn gather_minimal(
     values_dm.to_hbm(&mut device.tdma)
 }
 
+/// Gathers `first` and `second`'s rows into the two halves of one data-memory tensor.
+#[device(chip = 1)]
+pub fn gather_into_view(
+    device: &mut Device,
+    table: &HbmTensor<bf16, Chip, m![K, D]>,
+    first: &HbmTensor<i32, Chip, m![G]>,
+    second: &HbmTensor<i32, Chip, m![G]>,
+) -> HbmTensor<bf16, Chip, m![A, G, D]> {
+    let mut values: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![A, G % 2, D]> = DmTensor::new();
+    table
+        .gather::<m![K], m![D]>()
+        .by_byte_offsets::<m![G]>(first)
+        .to_dm_view(
+            &mut device.tdma,
+            values.view_mut().tile::<m![A], 1, m![A = 1 #{!} 2, G % 2, D]>(0),
+        );
+    table
+        .gather::<m![K], m![D]>()
+        .by_byte_offsets::<m![G]>(second)
+        .to_dm_view(
+            &mut device.tdma,
+            values.view_mut().tile::<m![A], 1, m![A = 1 #{!} 2, G % 2, D]>(1),
+        );
+    values.to_hbm(&mut device.tdma)
+}
+
 /// Gathers over an indexed region spelled as two consecutive table axes.
 ///
 /// An index value selects a position of `[A, K]` together, so the region is `A * K` rows wide and

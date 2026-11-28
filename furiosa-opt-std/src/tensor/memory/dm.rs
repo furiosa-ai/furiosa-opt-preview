@@ -129,7 +129,8 @@ impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DmTensor<
         sub: &mut TuContext<{ Tu::Sub }>,
         slice_indices: &[usize],
     ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
-        self.asymmetric_slice::<AxisToSlice, Element2>(sub, slice_indices, SliceIndexing::PerChip)
+        self.view()
+            .asymmetric_chip_slice::<AxisToSlice, Element2>(sub, slice_indices)
     }
 
     /// Selects one live position of an outermost, 8-byte-aligned axis per cluster.
@@ -139,50 +140,8 @@ impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DmTensor<
         sub: &mut TuContext<{ Tu::Sub }>,
         slice_indices: &[usize],
     ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
-        self.asymmetric_slice::<AxisToSlice, Element2>(sub, slice_indices, SliceIndexing::PerCluster)
-    }
-
-    fn asymmetric_slice<AxisToSlice: M, Element2: M>(
-        &self,
-        _sub: &mut TuContext<{ Tu::Sub }>,
-        slice_indices: &[usize],
-        indexing: SliceIndexing,
-    ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
-        assert_asymmetric_slice::<D, AxisToSlice, Element, Element2>();
-        let targets = match indexing {
-            SliceIndexing::PerChip => Chip::SIZE,
-            SliceIndexing::PerCluster => Cluster::SIZE,
-        };
-        assert_slice_indices::<AxisToSlice>(slice_indices, targets);
-        let tensor = self.view();
-        let mut sliced = DmTensor::new();
-
-        for (target, slice_idx) in slice_indices.iter().enumerate() {
-            match indexing {
-                SliceIndexing::PerChip => {
-                    let selected = tensor
-                        .chip_tile_derived::<Chip, 1>(target)
-                        .slice_axis::<AxisToSlice>(*slice_idx);
-                    sliced
-                        .view_mut()
-                        .chip_tile_derived::<Chip, 1>(target)
-                        .inner
-                        .transpose(selected.inner, false);
-                }
-                SliceIndexing::PerCluster => {
-                    let selected = tensor
-                        .cluster_tile_derived::<Cluster, 1>(target)
-                        .slice_axis::<AxisToSlice>(*slice_idx);
-                    sliced
-                        .view_mut()
-                        .cluster_tile_derived::<Cluster, 1>(target)
-                        .inner
-                        .transpose(selected.inner, false);
-                }
-            }
-        }
-
-        sliced
+        self.view()
+            .asymmetric_cluster_slice::<AxisToSlice, Element2>(sub, slice_indices)
     }
 
     /// Reshapes the tensor to a different mapping at the same address, consuming `self`. Delegates to
@@ -331,6 +290,70 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         DmTensorView { inner }
     }
 
+    /// Selects one live position of an outermost, 8-byte-aligned axis per chip.
+    #[primitive(DmTensorView::asymmetric_chip_slice)]
+    pub fn asymmetric_chip_slice<AxisToSlice: M, Element2: M>(
+        self,
+        sub: &mut TuContext<{ Tu::Sub }>,
+        slice_indices: &[usize],
+    ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
+        self.asymmetric_slice::<AxisToSlice, Element2>(sub, slice_indices, SliceIndexing::PerChip)
+    }
+
+    /// Selects one live position of an outermost, 8-byte-aligned axis per cluster.
+    #[primitive(DmTensorView::asymmetric_cluster_slice)]
+    pub fn asymmetric_cluster_slice<AxisToSlice: M, Element2: M>(
+        self,
+        sub: &mut TuContext<{ Tu::Sub }>,
+        slice_indices: &[usize],
+    ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
+        self.asymmetric_slice::<AxisToSlice, Element2>(sub, slice_indices, SliceIndexing::PerCluster)
+    }
+
+    fn asymmetric_slice<AxisToSlice: M, Element2: M>(
+        self,
+        _sub: &mut TuContext<{ Tu::Sub }>,
+        slice_indices: &[usize],
+        indexing: SliceIndexing,
+    ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
+        // The device slice reads its input from the owner's start.
+        self.inner.assert_at_origin();
+        assert_asymmetric_slice::<D, AxisToSlice, Element, Element2>();
+        let targets = match indexing {
+            SliceIndexing::PerChip => Chip::SIZE,
+            SliceIndexing::PerCluster => Cluster::SIZE,
+        };
+        assert_slice_indices::<AxisToSlice>(slice_indices, targets);
+        let mut sliced = DmTensor::new();
+
+        for (target, slice_idx) in slice_indices.iter().enumerate() {
+            match indexing {
+                SliceIndexing::PerChip => {
+                    let selected = self
+                        .chip_tile_derived::<Chip, 1>(target)
+                        .slice_axis::<AxisToSlice>(*slice_idx);
+                    sliced
+                        .view_mut()
+                        .chip_tile_derived::<Chip, 1>(target)
+                        .inner
+                        .transpose(selected.inner, false);
+                }
+                SliceIndexing::PerCluster => {
+                    let selected = self
+                        .cluster_tile_derived::<Cluster, 1>(target)
+                        .slice_axis::<AxisToSlice>(*slice_idx);
+                    sliced
+                        .view_mut()
+                        .cluster_tile_derived::<Cluster, 1>(target)
+                        .inner
+                        .transpose(selected.inner, false);
+                }
+            }
+        }
+
+        sliced
+    }
+
     /// Reshapes the view over the same borrow, consuming `self`. A reshape is a MOVE: a zero-copy
     /// rewrap of the same borrow (see [`TensorView::reshape`]). Sound on every backend.
     ///
@@ -358,6 +381,28 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             inner: unsafe {
                 self.inner
                     .reshape::<m![{ Chip2 }, { Cluster2 }, { Slice2 }, { Element2 }]>()
+            },
+        }
+    }
+
+    /// Reads the view's bytes as `D2`, each slice's laid out as `Element2`: one landing of bytes is
+    /// then read as several scalars, such as a weight's codes and its scales. Moves no data, as a
+    /// [`Self::reshape`] moves none. Panics on a tile, even one at offset 0; a tile of the result
+    /// picks the cells read.
+    ///
+    /// # Safety
+    ///
+    /// `Element` cells of `D` and `Element2` cells of `D2` must span the same bytes of a slice
+    /// (asserted at compile time), and `Element2` must lay out each `D2` cell where its bytes sit.
+    #[primitive(DmTensorView::reinterpret)]
+    pub unsafe fn reinterpret<D2: Scalar, Element2: M>(
+        self,
+    ) -> DmTensorView<'l, D2, Chip, Cluster, Slice, Element2, B> {
+        constraints::assert_bytes_preserved::<D, Element, D2, Element2>();
+        DmTensorView {
+            inner: unsafe {
+                self.inner
+                    .reinterpret::<D2, m![{ Chip }, { Cluster }, { Slice }, { Element2 }]>()
             },
         }
     }
@@ -513,7 +558,8 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     }
 
     /// Fills this view's region with the typed value-domain `value` (`bf16::from_f32(1.0)`, not a
-    /// `0x3f80` bit pattern), lowering to one on-device fill command.
+    /// `0x3f80` bit pattern), lowering to one on-device fill command. Panics unless the view is at
+    /// offset 0.
     ///
     /// `value` must be compile-time constant so it const-folds to the fill's element bits: a plain
     /// literal folds directly, a computed value needs a `const` block, e.g.
@@ -528,6 +574,7 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     /// fetch/table-lookup work, so a `memset(f4e2m1_value)` is rejected rather than mis-lowered.
     #[primitive(DmTensorViewMut::memset)]
     pub fn memset(&mut self, value: D, _sub: &mut TuContext<{ Tu::Sub }>) {
+        self.inner.assert_at_origin();
         // Reference backends fill this view's live cells (padding stays untouched, matching the device
         // write-back); the device path emits the fill command into the viewed region.
         let fill: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Slice, Element>>>, B> = Tensor::splat(value);

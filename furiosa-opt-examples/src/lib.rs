@@ -38,6 +38,7 @@ pub mod negative;
 pub mod padded_axis_tile;
 pub mod param;
 pub mod pe_count;
+pub mod reinterpret;
 pub mod reshape;
 pub mod runtime_dm;
 pub mod runtime_if;

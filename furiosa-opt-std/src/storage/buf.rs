@@ -24,6 +24,7 @@ impl<T> Buf for T where T: From<Vec<u8>> + Into<Vec<u8>> + Deref<Target = [u8]> 
 /// Layout-free: callers supply the mappings for each operation. Reads parallelize via [`Self::par_iter`];
 /// a parallel write partitions the byte image into disjoint chunks ([`Self::par_chunks_mut`]).
 #[derive(Clone, Debug)]
+#[repr(transparent)]
 pub struct BufStorage<D: Scalar, B: crate::storage::Buf> {
     bytes: B,
     _marker: PhantomData<D>,
@@ -100,6 +101,12 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
 
     pub(crate) fn inner(&self) -> &B {
         &self.bytes
+    }
+
+    /// The same bytes read as `D2` cells.
+    pub(crate) fn reinterpret<D2: Scalar>(&self) -> &BufStorage<D2, B> {
+        // SAFETY: `repr(transparent)` over `B`, so the storages of every scalar share one layout.
+        unsafe { &*(self as *const Self).cast::<BufStorage<D2, B>>() }
     }
 
     pub(crate) fn inner_mut(&mut self) -> &mut B {
@@ -589,12 +596,14 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
                 &updates,
                 &payload,
                 domain,
+                SequencerMode::Read,
                 "scatter: updates factor into payload x domain",
             );
             let destination_offsets = live_offsets_by(
                 &destination,
                 &payload,
                 indexed_axis,
+                SequencerMode::Read,
                 "scatter: destination factors into payload x indexed axis",
             );
             (update_offsets, destination_offsets)
@@ -681,12 +690,15 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
                 &table,
                 &payload,
                 indexed_axis,
+                SequencerMode::Read,
                 "gather: table factors into payload x indexed axis",
             );
             let output_offsets = live_offsets_by(
                 &output,
                 &payload,
                 domain,
+                // A write, so a `view_mut` tile's hole is skipped rather than refused.
+                SequencerMode::Write,
                 "gather: output factors into payload x domain",
             );
             let requested = prefix.unwrap_or(domain_size).min(domain_size);
@@ -997,11 +1009,17 @@ fn axis_positions_by_chip<B: Buf>(
         .collect()
 }
 
-/// Live offsets when `mapping` factors as `payload` then `axis`; panics otherwise.
-fn live_offsets_by(mapping: &Mapping, payload: &Mapping, axis: &Mapping, what: &str) -> Vec<usize> {
+/// Live offsets when `mapping` factors as `payload` then `axis`, accessed as `mode`; panics otherwise.
+fn live_offsets_by(
+    mapping: &Mapping,
+    payload: &Mapping,
+    axis: &Mapping,
+    mode: SequencerMode,
+    what: &str,
+) -> Vec<usize> {
     let stream = payload.clone().pair(axis.clone());
     // The sequencer includes padded stream positions; keep only their live cells.
-    sequence(&[mapping], &[&stream], SequencerMode::Read).expect(what)[0]
+    sequence(&[mapping], &[&stream], mode).expect(what)[0]
         .iter()
         .zip(stream.iter_positions())
         .filter_map(|(offset, live)| live.map(|_| offset))

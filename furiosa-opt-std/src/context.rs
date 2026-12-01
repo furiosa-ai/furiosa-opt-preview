@@ -66,7 +66,7 @@ impl<const DMA: Dma, B: Runtime> DmaContext<DMA, B> {
 impl<const DMA: Dma, B: Backend> DmaContext<DMA, B> {
     pub(crate) fn load<D: Scalar>(&self, memory: HbmBufferSlice<'_, B>) -> B::Storage<D> {
         let mut host = HostBuffer::from_vec(vec![0; memory.region.host_len()]);
-        now(B::read(&self.device, memory, (&mut host).into()))
+        now(B::read(&self.device, vec![(memory, (&mut host).into())]))
             .expect("device-body DMA reads admitted memory into an equally sized host buffer");
         host.into()
     }

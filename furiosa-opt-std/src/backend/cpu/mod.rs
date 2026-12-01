@@ -96,9 +96,16 @@ impl Runtime for Cpu {
         Ok(())
     }
 
-    async fn read(device: &Host, from: HbmBufferSlice<'_, Self>, host: HostBufferSliceMut<'_>) -> Result<(), Error> {
-        from.buffer.check_device(&device.allocator)?;
-        host.0.into_bytes().copy_from_slice(&from.buffer.load(&from.region));
+    async fn read<'a>(
+        device: &Host,
+        pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
+    ) -> Result<(), Error> {
+        for (from, _) in &pairs {
+            from.buffer.check_device(&device.allocator)?;
+        }
+        for (from, host) in pairs {
+            host.0.into_bytes().copy_from_slice(&from.buffer.load(&from.region));
+        }
         Ok(())
     }
 

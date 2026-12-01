@@ -31,6 +31,24 @@ impl<B: Backend> DmaContext<{ Dma::Pcie }, B> {
             B::write(self.device(), pairs).await
         })
     }
+
+    /// Copies existing HBM slices into host bytes in one runtime read, in pair order.
+    /// A length mismatch in any pair refuses the whole batch before copying.
+    pub fn to_host<'a>(
+        &'a mut self,
+        pairs: impl IntoIterator<Item = (impl Into<HbmBufferSlice<'a, B>>, impl Into<HostBufferSliceMut<'a>>)>,
+    ) -> Prepared<impl Future<Output = Result<(), Error>>> {
+        let pairs = pairs
+            .into_iter()
+            .map(|(from, host)| (from.into(), host.into()))
+            .collect::<Vec<_>>();
+        Prepared::new(async move {
+            if pairs.iter().any(|(from, host)| host.0.len() != from.region.host_len()) {
+                return Err(Error::Invalid("the host bytes do not match the memory on its chips"));
+            }
+            B::read(self.device(), pairs).await
+        })
+    }
 }
 
 impl HostBuffer {
@@ -116,10 +134,7 @@ pub struct ToHost<'t, B: Backend> {
 
 impl<B: Backend> ToHost<'_, B> {
     async fn read(self, to: HostBufferSliceMut<'_>) -> Result<(), Error> {
-        if to.0.len() != self.from.region.host_len() {
-            return Err(Error::Invalid("the host bytes do not match the memory on its chips"));
-        }
-        B::read(self.dma.device(), self.from, to).await
+        self.dma.to_host([(self.from, to)]).await
     }
 }
 

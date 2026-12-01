@@ -59,17 +59,19 @@ impl Runtime for Npu {
         Ok(device.device.write(pieces).await?)
     }
 
-    async fn read(
+    async fn read<'a>(
         device: &Self::Device,
-        from: HbmBufferSlice<'_, Self>,
-        host: HostBufferSliceMut<'_>,
+        pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
     ) -> Result<(), Error> {
-        let Region { chips, bytes } = from.region;
-        let len = bytes.len();
-        let host = host.0;
-        let views = from.buffer.slice(bytes)?.chips().enumerate();
-        let views = views.filter(|(rank, _)| chips & 1 << rank != 0).map(|(_, view)| view);
-        Ok(device.device.read(views.zip(host.chunks(len))).await?)
+        let mut pieces = Vec::with_capacity(pairs.len());
+        for (from, host) in pairs {
+            let Region { chips, bytes } = from.region;
+            let len = bytes.len();
+            let views = from.buffer.slice(bytes)?.chips().enumerate();
+            let views = views.filter(|(rank, _)| chips & 1 << rank != 0).map(|(_, view)| view);
+            pieces.extend(views.zip(host.0.chunks(len)));
+        }
+        Ok(device.device.read(pieces).await?)
     }
 
     fn synchronize(device: &Self::Device) -> impl Future<Output = Result<(), Error>> + Send + use<> {

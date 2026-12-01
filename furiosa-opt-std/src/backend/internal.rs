@@ -76,12 +76,11 @@ pub trait Runtime: Sized + 'static {
         pairs: Vec<(HostBufferSlice<'a>, HbmBufferSliceMut<'a, Self>)>,
     ) -> impl Future<Output = Result<(), Error>>;
 
-    /// Copies `from` into `host`, chip after chip in rank order; the caller checked that `host`
-    /// holds exactly those bytes.
-    fn read(
+    /// Copies a batch in one runtime read, into each host's bytes chip after chip in rank order;
+    /// the caller checked every length, and foreign buffers are refused by the backend.
+    fn read<'a>(
         device: &Self::Device,
-        from: HbmBufferSlice<'_, Self>,
-        host: HostBufferSliceMut<'_>,
+        pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
     ) -> impl Future<Output = Result<(), Error>>;
 
     /// Resolves once every launch and transfer submitted on `device` before this call ended; the

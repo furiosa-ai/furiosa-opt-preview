@@ -401,6 +401,17 @@ pub struct HostBufferSlice<'a>(pub(crate) furiosa_opt_rt::HostBufferSlice<'a>);
 #[derive(Debug)]
 pub struct HostBufferSliceMut<'a>(pub(crate) furiosa_opt_rt::HostBufferSliceMut<'a>);
 
+impl HostBufferSliceMut<'_> {
+    /// The bytes before `offset` and from it on, so one batch can read into them apart.
+    pub fn split_at(self, offset: usize) -> Result<(Self, Self), Error> {
+        if offset > self.0.len() {
+            return Err(Error::Invalid("the offset is outside the host bytes"));
+        }
+        let (head, tail) = self.0.split_at(offset);
+        Ok((Self(head), Self(tail)))
+    }
+}
+
 impl<'a, T: AsRef<[u8]> + ?Sized> From<&'a T> for HostBufferSlice<'a> {
     fn from(bytes: &'a T) -> Self {
         Self(bytes.as_ref().into())

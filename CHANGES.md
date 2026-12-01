@@ -102,6 +102,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `slice_tile()` on a DM view compiles for the device: `commit_view` into a mutable Slice tile
   writes only the tile's slices. Only the constant start index `0` is supported yet; the CPU
   backend panics on any other.
+- `device.pdma.to_host(pairs)` copies a batch of HBM slices into host bytes in one runtime read, on
+  the terms of `to_hbm(pairs)`; `HostBufferSliceMut::split_at` divides one host buffer among its
+  pairs.
 
 ## [v0.10.0]
 

@@ -366,6 +366,15 @@ mod tests {
         assert!(std::panic::catch_unwind(|| format!("{host:?}")).is_err());
     }
 
+    /// Each half of a split keeps its place in the DMA-buf the driver addresses.
+    #[test]
+    fn splits_keep_their_offsets() {
+        let mut pinned = crate::test::pinned();
+        let (head, tail) = pinned.slice_mut(16..).split_at(32);
+        assert_eq!((head.len(), tail.len()), (32, 4096 - 48));
+        assert_eq!((head.pinned.unwrap().offset(), tail.pinned.unwrap().offset()), (16, 48));
+    }
+
     /// Empty pinned memory is the caller's invalid request.
     #[test]
     fn refuses_empty_memory() {

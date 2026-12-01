@@ -140,6 +140,20 @@ pub fn runtime_if_array_index(
     add_const(device, &selected, 1).to_hbm(&mut device.tdma)
 }
 
+/// Both arms pass through an existing tensor, which is read after the branch.
+#[device(chip = 1, pe = 4)]
+pub fn runtime_if_neither_arm_produces_tensor(
+    device: &mut Device,
+    pick: &HbmScalar<usize>,
+    first: &HbmTensor<i32, Chip, m![W]>,
+    second: &HbmTensor<i32, Chip, m![W]>,
+) -> HbmTensor<i32, Chip, m![W]> {
+    let pick = pick.to_spm(&mut device.tdma);
+    let selected = if pick == 0 { first } else { second };
+    let row: Row = selected.to_dm(&mut device.tdma);
+    row.to_hbm(&mut device.tdma)
+}
+
 /// Both arms assign the same runtime scalar; the join must replace the prior constant binding.
 #[device(chip = 1, pe = 4)]
 pub fn runtime_if_same_scalar(

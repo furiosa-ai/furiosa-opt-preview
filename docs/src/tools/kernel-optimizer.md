@@ -99,6 +99,19 @@ Restrict compilation to the named kernel package.
 The option may be repeated to select multiple kernel packages.
 When omitted, all kernel packages are compiled.
 
+### `--schedule` _mode_
+
+Choose the command order for direct kernel compilation.
+
+- `search` (default) lets the scheduler choose a command order.
+- `fixed` keeps the order written in the kernel, including within runtime loop bodies. The compiler still schedules start times and allocates memory.
+
+```bash
+cargo furiosa-opt compile transpose_simple --schedule fixed
+```
+
+Kernels compiled automatically during `cargo furiosa-opt build`, `test`, or `run` use `search`.
+
 ### `--message-format` _format_
 
 Diagnostic format forwarded to the compiler (e.g.

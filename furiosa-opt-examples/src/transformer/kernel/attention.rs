@@ -331,13 +331,6 @@ pub(crate) fn forward(
     sum.view().to_hbm_view(&mut device.tdma, sum_hbm.view_mut());
 
     let result = weighted_sum(device, &exp, v);
-    let result_vrf: VrfTensor<f32, Chip, Cluster, Slice, m![N, G, D]> = device
-        .sub
-        .begin(result.view())
-        .fetch::<m![N, G, D / 16], m![D % 16]>()
-        .fetch_cast::<f32>()
-        .collect::<m![N, G, D / 8], m![D % 8]>()
-        .to_vrf();
 
     // out = old_out * alpha + result
     let out: DmTensor<bf16, Chip, Cluster, Slice, m![N, G, D]> = out_hbm.to_dm(&mut device.tdma);
@@ -356,6 +349,14 @@ pub(crate) fn forward(
         .vector_final()
         .commit_trim::<m![D % 8]>()
         .commit();
+    // The result fills VRF, so its load follows the last reader of alpha.
+    let result_vrf: VrfTensor<f32, Chip, Cluster, Slice, m![N, G, D]> = device
+        .sub
+        .begin(result.view())
+        .fetch::<m![N, G, D / 16], m![D % 16]>()
+        .fetch_cast::<f32>()
+        .collect::<m![N, G, D / 8], m![D % 8]>()
+        .to_vrf();
     let out: DmTensor<bf16, Chip, Cluster, Slice, m![N, G, D]> = device
         .main
         .begin(out.view())

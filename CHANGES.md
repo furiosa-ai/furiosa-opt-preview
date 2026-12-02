@@ -37,6 +37,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- `cargo furiosa-opt compile --schedule fixed` compiles kernels in their written command order,
+  including runtime loop bodies. Direct compilation defaults to `--schedule search`. Kernels
+  compiled automatically by Cargo also use search. See [Kernel Optimizer](docs/src/tools/kernel-optimizer.md).
 - `vector_filter_by_tag` packs the elements a `TagGuard` admits, so each slice emits only the
   packets its survivors fill, the `k`-th survivor at output position `k`, which the output names with
   new axes. The stream's extent is `TagFiltered`, as in

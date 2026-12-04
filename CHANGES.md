@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `vector_fp_div_zip_with_mode` divide one group by the other in `Way4`, as `vector_fp_zip`
   multiplies them. The pair-mode docs no longer say every zip runs in `Way8`; the fp and divider
   zips run in `Way4`.
+- `for _ in` loops compile when nested, or when both arms of a runtime `if` hold one: each loop's
+  index is a variable of its own, no longer mistaken for a scalar an enclosing loop carries or a
+  branch merges.
 
 ### Changed
 

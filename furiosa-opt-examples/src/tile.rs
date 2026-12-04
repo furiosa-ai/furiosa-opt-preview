@@ -181,6 +181,32 @@ pub fn tile_view_in_nested_loop(
     output
 }
 
+/// Reverses each row's `B` columns one at a time through two-level tiles at both loop indices. The
+/// read and the write pick different windows, so a misplaced write offset shows.
+#[device(chip = 1)]
+pub fn nested_tile_mirror(
+    device: &mut Device,
+    input: &HbmTensor<i8, m![1], m![A, B]>,
+) -> HbmTensor<i8, m![1], m![A, B]> {
+    const GROUPS: usize = 2;
+    const COLUMNS: usize = 16;
+    let mut output = HbmTensor::<i8, m![1], m![A, B]>::new();
+    for g in 0..GROUPS {
+        for h in 0..COLUMNS {
+            let in_col = input
+                .view()
+                .tile::<m![B / 16], 1, m![A, 1 # 2, B % 16]>(GROUPS - 1 - g)
+                .tile::<m![B % 16], 1, m![A, 1 # 32]>(COLUMNS - 1 - h);
+            let out_col = output
+                .view_mut()
+                .tile::<m![B / 16], 1, m![A, 1 #{!} 2, B % 16]>(g)
+                .tile::<m![B % 16], 1, m![A, 1 #{!} 32]>(h);
+            in_col.to_hbm_view(&mut device.tdma, out_col);
+        }
+    }
+    output
+}
+
 /// Chunked-output write created *inside* a loop and returned *after* it: the exact
 /// T1 pattern that VISA -> LIR lowering must keep visible past the loop op.
 ///

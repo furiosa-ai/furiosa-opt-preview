@@ -126,4 +126,3 @@ Should only be used when compiling a single kernel.
 
 Kernel output directory.
 Defaults to `<workspace target>/furiosa-opt/kernel`.
-

@@ -64,3 +64,23 @@ pub fn loop_reassign_ref_keeps_original(device: &mut Device, input: &Tensor) -> 
     }
     (original.to_hbm(&mut device.tdma), current.to_hbm(&mut device.tdma))
 }
+
+/// Reassigns two references that start at different tensors to the same new tensor.
+/// Each of three iterations points both at a new tensor one greater than the last.
+///
+/// Oracle: `outputs == (a + 3, a + 3)`.
+#[device(chip = 1, pe = 1)]
+pub fn loop_reassign_refs_share_next(device: &mut Device, a: &Tensor, b: &Tensor) -> (Tensor, Tensor) {
+    let x: Row = a.to_dm(&mut device.tdma);
+    let y: Row = b.to_dm(&mut device.tdma);
+    let mut left = &x;
+    let mut right = &y;
+    let mut next: std::mem::ManuallyDrop<Row>;
+    #[unroll]
+    for _ in 0..3 {
+        next = std::mem::ManuallyDrop::new(add_const(device, left, 1));
+        left = &next;
+        right = &next;
+    }
+    (left.to_hbm(&mut device.tdma), right.to_hbm(&mut device.tdma))
+}

@@ -1,4 +1,6 @@
-use furiosa_opt_examples::runtime_loop::{Slice, Width, loop_reassign_ref_keeps_original, loop_reassign_then_write};
+use furiosa_opt_examples::runtime_loop::{
+    Slice, Width, loop_reassign_ref_keeps_original, loop_reassign_refs_share_next, loop_reassign_then_write,
+};
 use furiosa_opt_std::prelude::*;
 
 fn input_host() -> HostTensor<i32, m![Slice, Width]> {
@@ -38,6 +40,29 @@ async fn test_loop_reassign_ref_keeps_original() -> eyre::Result<()> {
     assert_eq!(
         expected.into_vec(),
         original.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec()
+    );
+    Ok(())
+}
+
+/// Both references end at the third update of `a`, and `b` is never read: `(a + 3, a + 3)`.
+#[tokio::test]
+async fn test_loop_reassign_refs_share_next() -> eyre::Result<()> {
+    let mut device = Device::new(loop_reassign_refs_share_next.topology())?;
+    let a = input_host();
+    let b = HostTensor::<i32, m![Slice, Width]>::from_vec(a.clone().into_inner().map(|x| x + 100).into_vec());
+    let a_hbm = a.to_hbm(&mut device.pdma).await?;
+    let b_hbm = b.to_hbm(&mut device.pdma).await?;
+
+    let (left, right) = launch(loop_reassign_refs_share_next, (&mut device, &a_hbm, &b_hbm)).await?;
+
+    let expected = a.into_inner().map(|x| x + 3).into_vec();
+    assert_eq!(
+        expected,
+        left.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec()
+    );
+    assert_eq!(
+        expected,
+        right.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec()
     );
     Ok(())
 }

@@ -1,6 +1,6 @@
 [package]
 name = "furiosa-mapping-types"
-version = "0.10.0+g969237a1"
+version = "0.10.0+g8e84de79"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/furiosa-ai/furiosa-opt-preview"

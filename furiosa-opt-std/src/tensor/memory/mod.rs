@@ -775,6 +775,30 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorView<'l, D,
         self.read(dma, |src| dst.inner.transpose(src, true));
     }
 
+    /// [`Self::to_dm_view`] of positions `[0, count)` of `Row` (every one past its size); the
+    /// destination's other positions keep their values. `count` may be known only at run time.
+    #[primitive(HbmTensorView::to_dm_prefix)]
+    pub fn to_dm_prefix<Row: M, Chip2: M, Cluster: M, Slice: M, Element2: M>(
+        self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        mut dst: DmTensorViewMut<'l, D, Chip2, Cluster, Slice, Element2, B>,
+        count: usize,
+    ) {
+        assert_dma_layout::<
+            D,
+            m![{ Chip }, { Element }],
+            Element,
+            m![{ Chip2 }, { Cluster }, { Slice }, { Element2 }],
+            Element2,
+        >(DM_WRITE_ALIGN_BYTES);
+        self.read(dma, |src| {
+            for row in 0..count.min(Row::SIZE) {
+                let src = src.tile_derived::<Row, 1>(row);
+                dst.inner.reborrow().tile_derived::<Row, 1>(row).transpose(src, true);
+            }
+        });
+    }
+
     /// Creates immutable views by splitting along a tile expression over Chip.
     #[primitive(HbmTensorView::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(
@@ -1429,6 +1453,23 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         dst.write(dma, |mut dst| dst.transpose(self.inner, true));
     }
 
+    /// [`Self::to_hbm_view`] of positions `[0, count)` of `Row` (every one past its size); the
+    /// destination's other positions keep their values. `count` may be known only at run time.
+    #[primitive(DmTensorView::to_hbm_prefix)]
+    pub fn to_hbm_prefix<Row: M, Chip2: M, Element2: M, Chips>(
+        self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        dst: HbmTensorViewMut<'l, D, Chip2, Element2, B, Chips>,
+        count: usize,
+    ) {
+        dst.write(dma, |mut dst| {
+            for row in 0..count.min(Row::SIZE) {
+                let src = self.inner.tile_derived::<Row, 1>(row);
+                dst.reborrow().tile_derived::<Row, 1>(row).transpose(src, true);
+            }
+        });
+    }
+
     /// [`Self::to_hbm_view`] from the first slice of each runtime span: row `s` receives slice
     /// `s << depth` for the `256 >> depth` spans of a cluster, and the other rows are not written.
     ///
@@ -1481,6 +1522,29 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             Element2,
         >(DM_WRITE_ALIGN_BYTES);
         dst.inner.transpose(self.inner, true);
+    }
+
+    /// [`Self::to_dm_view`] of positions `[0, count)` of `Row` (every one past its size); the
+    /// destination's other positions keep their values. `count` may be known only at run time.
+    #[primitive(DmTensorView::to_dm_prefix)]
+    pub fn to_dm_prefix<Row: M, Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
+        self,
+        _dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        mut dst: DmTensorViewMut<'l, D, Chip2, Cluster2, Slice2, Element2, B>,
+        count: usize,
+    ) {
+        constraints::assert_dm_to_dm_dimension_preserved::<Chip, Chip2, Cluster, Cluster2, Slice, Slice2>();
+        assert_dma_layout::<
+            D,
+            m![{ Cluster }, { Slice }, { Element }],
+            Element,
+            m![{ Cluster2 }, { Slice2 }, { Element2 }],
+            Element2,
+        >(DM_WRITE_ALIGN_BYTES);
+        for row in 0..count.min(Row::SIZE) {
+            let src = self.inner.tile_derived::<Row, 1>(row);
+            dst.inner.reborrow().tile_derived::<Row, 1>(row).transpose(src, true);
+        }
     }
 
     /// Copies this DM view into a fresh SPM tensor with the requested PE and element mappings.
@@ -2620,4 +2684,55 @@ impl<'t, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend>
 /// Whether `A` and `B` lay the same cells out in the same order, so their bytes agree.
 pub fn same_layout<A: M, B: M>() -> bool {
     A::SIZE == B::SIZE && A::to_value().normalize() == B::to_value().normalize()
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use crate::backend::Cpu;
+    use crate::{Device, Topology};
+
+    /// `to_dm_prefix`, `DmTensorView::to_dm_prefix`, and `to_hbm_prefix` copy `[0, count)` of `Row`
+    /// and leave the destination's remaining rows untouched, including at count 0 and past `Row::SIZE`.
+    #[test]
+    fn prefix_transfers_copy_live_rows_and_preserve_tail() {
+        axes![R = 4, D = 64];
+        let mut device = Device::<Cpu>::new(Topology { chips: 1, pes: 4 }).unwrap();
+        let src_vals: Vec<i32> = (0..4 * 64).map(|i| i + 100).collect();
+        let sentinel_vals: Vec<i32> = (0..4 * 64).map(|i| -(i + 1)).collect();
+        let src_hbm =
+            HbmTensor::<i32, m![1], m![R, D], Cpu>::from_value(&device.tdma, &Tensor::from_vec(src_vals.clone()));
+        let init_hbm =
+            HbmTensor::<i32, m![1], m![R, D], Cpu>::from_value(&device.tdma, &Tensor::from_vec(sentinel_vals.clone()));
+
+        for count in [0usize, 2, 4, 7] {
+            let live = count.min(4);
+            let mut dm_a: DmTensor<i32, m![1], m![1 # 2], m![1 # 256], m![R, D], Cpu> =
+                init_hbm.view().to_dm(&mut device.tdma);
+            src_hbm
+                .view()
+                .to_dm_prefix::<m![R], _, _, _, _>(&mut device.tdma, dm_a.view_mut(), count);
+
+            let mut dm_b: DmTensor<i32, m![1], m![1 # 2], m![1 # 256], m![R, D], Cpu> =
+                init_hbm.view().to_dm(&mut device.tdma);
+            dm_a.view()
+                .to_dm_prefix::<m![R], _, _, _, _>(&mut device.tdma, dm_b.view_mut(), count);
+
+            let mut out_hbm = HbmTensor::<i32, m![1], m![R, D], Cpu>::from_value(
+                &device.tdma,
+                &Tensor::from_vec(sentinel_vals.clone()),
+            );
+            dm_b.view()
+                .to_hbm_prefix::<m![R], _, _, _>(&mut device.tdma, out_hbm.view_mut(), count);
+
+            let got = out_hbm.load().into_vec();
+            let expected: Vec<i32> = (0..4)
+                .flat_map(|row| {
+                    let row_slice = if row < live { &src_vals } else { &sentinel_vals };
+                    row_slice[row * 64..(row + 1) * 64].iter().copied()
+                })
+                .collect();
+            assert_eq!(got, expected, "mismatch for count={count}");
+        }
+    }
 }

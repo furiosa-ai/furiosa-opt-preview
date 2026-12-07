@@ -594,6 +594,25 @@ impl<
         selected.view().to_dm_view(dma, output);
     }
 
+    /// [`Self::to_dm_view`] of positions `[0, count)` of `Row` (every one past its size); the
+    /// destination's other positions keep their values. `count` may be known only at run time.
+    #[primitive(DmRedistributeView::to_dm_prefix)]
+    pub fn to_dm_prefix<'o, Row: M, Slice2: M, Element2: M>(
+        self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+        mut output: DmTensorViewMut<'o, D, Chip, Cluster, Slice2, Element2, B>,
+        count: usize,
+    ) {
+        assert_sram_redistribute::<Chip, Cluster, Axes>(&self.sources);
+        let mut selected: DmTensor<D, Chip, Cluster, Slice, AxisSlicedMapping<Axes, SourceElement>, B> =
+            DmTensor::new();
+        self.materialize_to(dma, selected.view_mut());
+        for row in 0..count.min(Row::SIZE) {
+            let src = selected.view().inner.tile_derived::<Row, 1>(row);
+            output.inner.reborrow().tile_derived::<Row, 1>(row).transpose(src, true);
+        }
+    }
+
     fn materialize_to<'o, Element2: M>(
         self,
         dma: &mut DmaContext<{ Dma::Tensor }, B>,
@@ -671,4 +690,60 @@ pub(super) fn assert_slice_indices<Axis: M>(indices: &[usize], num_targets: usiz
 
 pub(super) fn assert_chip_shuffle_pattern(pattern: &[usize], num_chips: usize) {
     validate_chip_shuffle(pattern, num_chips).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Cpu;
+    use crate::{Device, Topology};
+
+    /// `chip_shuffle().to_dm_prefix` copies `[0, count)` from the peer chip and keeps untouched rows.
+    #[test]
+    fn chip_shuffle_prefix_copies_live_rows_and_preserves_tail() {
+        axes![Chip = 2, Row = 8, Col = 16];
+
+        let mut device = Device::<Cpu>::new(Topology { chips: 2, pes: 4 }).unwrap();
+        let src_vals: Vec<i32> = (0..Chip::SIZE)
+            .flat_map(|c| {
+                (0..Row::SIZE)
+                    .flat_map(move |r| (0..Col::SIZE).map(move |k| (c as i32 + 1) * 1000 + r as i32 * 100 + k as i32))
+            })
+            .collect();
+        let src_hbm =
+            HbmTensor::<i32, m![Chip], m![Row, Col], Cpu>::from_value(&device.tdma, &Tensor::from_vec(src_vals));
+        let src_dm: DmTensor<i32, m![Chip], m![2], m![64], m![Row, Col], Cpu> = src_hbm.to_dm(&mut device.tdma);
+
+        for count in [0, 1, 3, 8, 12] {
+            let sentinel_vals = vec![-99i32; Chip::SIZE * Row::SIZE * Col::SIZE];
+            let sentinel_hbm = HbmTensor::<i32, m![Chip], m![Row, Col], Cpu>::from_value(
+                &device.tdma,
+                &Tensor::from_vec(sentinel_vals),
+            );
+            let mut dst_dm: DmTensor<i32, m![Chip], m![2], m![64], m![Row, Col], Cpu> =
+                sentinel_hbm.to_dm(&mut device.tdma);
+
+            src_dm.view().chip_shuffle([1, 0]).to_dm_prefix::<m![Row], _, _>(
+                &mut device.tdma,
+                dst_dm.view_mut(),
+                count,
+            );
+
+            let got = dst_dm.to_hbm::<m![Row, Col]>(&mut device.tdma).load().into_vec();
+            let live = count.min(Row::SIZE);
+            for c in 0..Chip::SIZE {
+                let peer = 1 - c;
+                for r in 0..Row::SIZE {
+                    for k in 0..Col::SIZE {
+                        let expected = if r < live {
+                            (peer as i32 + 1) * 1000 + r as i32 * 100 + k as i32
+                        } else {
+                            -99
+                        };
+                        assert_eq!(got[(c * Row::SIZE + r) * Col::SIZE + k], expected);
+                    }
+                }
+            }
+        }
+    }
 }

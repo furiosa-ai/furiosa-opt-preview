@@ -47,10 +47,16 @@ enum TableSource<'l, D: Scalar, Chip: M, Element: M, B: Backend> {
 
 #[derive(Debug)]
 struct BatchPrefix<'l, B: Backend> {
-    lengths: HbmBufferSlice<'l, B>,
+    lengths: PrefixLengths<'l, B>,
     batch: Mapping,
     sparse: Mapping,
     offset: i32,
+}
+
+#[derive(Debug)]
+enum PrefixLengths<'l, B: Backend> {
+    Hbm(HbmBufferSlice<'l, B>),
+    Spm(B::Storage<i32>),
 }
 
 impl<'l, D: Scalar, Chip: M, Element: M, B: Backend> HbmTensorView<'l, D, Chip, Element, B> {
@@ -417,7 +423,33 @@ where
     #[primitive(GatherPlan::prefix)]
     pub fn prefix<Sparse: M, Lengths: M>(mut self, lengths: &'l HbmTensor<i32, Chip, Lengths, B>, offset: i32) -> Self {
         self.table.prefix = Some(BatchPrefix {
-            lengths: lengths.memory(),
+            lengths: PrefixLengths::Hbm(lengths.memory()),
+            batch: Pair::<Chip, Lengths>::to_value(),
+            sparse: Sparse::to_value(),
+            offset,
+        });
+        self
+    }
+
+    /// Limits each batch's sparse positions by its own runtime length already resident in SPM.
+    #[primitive(GatherPlan::prefix_spm)]
+    pub fn prefix_spm<Sparse: M, IdxCluster: M, IdxPe: M, Lengths: M>(
+        mut self,
+        lengths: &'l SpmTensor<i32, Chip, IdxCluster, IdxPe, Lengths, B>,
+        offset: i32,
+    ) -> Self {
+        let (cluster, pe) = (IdxCluster::to_value(), IdxPe::to_value());
+        assert!(
+            cluster.is_broadcast() || cluster.size() == 1,
+            "SPM prefix lengths must be broadcast across clusters, got {cluster}"
+        );
+        assert!(
+            validate_spm_indirect_index(&pe).is_ok() || pe.is_broadcast(),
+            "SPM prefix lengths must reside on PE 0 or be broadcast across PEs, got {pe}"
+        );
+        let flat: Tensor<i32, Pair<Chip, Lengths>, B> = lengths.inner.transpose(true);
+        self.table.prefix = Some(BatchPrefix {
+            lengths: PrefixLengths::Spm(flat.inner),
             batch: Pair::<Chip, Lengths>::to_value(),
             sparse: Sparse::to_value(),
             offset,
@@ -470,11 +502,14 @@ where
             ),
         };
         let index = self.index.tensor.read(dma);
-        let lengths = self
-            .table
-            .prefix
-            .as_ref()
-            .map(|prefix| dma.load::<i32>(prefix.lengths.clone()));
+        let loaded_lengths = self.table.prefix.as_ref().and_then(|prefix| match &prefix.lengths {
+            PrefixLengths::Hbm(slice) => Some(dma.load::<i32>(slice.clone())),
+            PrefixLengths::Spm(_) => None,
+        });
+        let lengths = self.table.prefix.as_ref().map(|prefix| match &prefix.lengths {
+            PrefixLengths::Hbm(_) => loaded_lengths.as_ref().expect("HBM prefix lengths loaded"),
+            PrefixLengths::Spm(storage) => storage,
+        });
         let mut output = DmTensor::from_parts(Tensor::zeroed());
         B::gather_table::<D, m![{ Chip }, { Cluster }, { Slice }, { Element }], Source::Axes>(
             &storage,
@@ -487,17 +522,14 @@ where
                 domain: &self.index.domain,
                 prefix,
                 unit: self.index.unit,
-                batch_prefix: self
-                    .table
-                    .prefix
-                    .as_ref()
-                    .zip(lengths.as_ref())
-                    .map(|(prefix, lengths)| crate::backend::GatherPrefix {
+                batch_prefix: self.table.prefix.as_ref().zip(lengths).map(|(prefix, lengths)| {
+                    crate::backend::GatherPrefix {
                         lengths,
                         batch: prefix.batch.clone(),
                         sparse: prefix.sparse.clone(),
                         offset: prefix.offset,
-                    }),
+                    }
+                }),
             },
         );
         output
@@ -777,6 +809,40 @@ mod tests {
         assert_eq!(
             output.to_hbm::<m![PG, PD]>(&mut device.tdma).load().into_vec(),
             [10, 11, 0, 0, 100, 101, 110, 111]
+        );
+    }
+
+    /// `prefix_spm` reads per-batch lengths directly from an SPM tensor on CPU evaluation.
+    #[test]
+    fn prefix_spm_reads_lengths_from_spm_tensor() {
+        axes![SK = 6, SB = 2, SS = 4, SD = 2];
+        let mut device = Device::<Cpu>::new(Topology { chips: 1, pes: 4 }).unwrap();
+        let table = HbmTensor::<i32, m![1], m![SK, SD], Cpu>::from_value(
+            &device.tdma,
+            &Tensor::from_vec((0..12).map(|v| v + 10).collect::<Vec<_>>()),
+        );
+        let positions_hbm = HbmTensor::<i32, m![1], m![SB, SS], Cpu>::from_value(
+            &device.tdma,
+            &Tensor::from_vec([5, 1, 3, 0, 2, 4, 0, 1]),
+        );
+        let positions_dm: DmTensor<i32, m![1], m![2], m![1 # 256], m![SB, SS], Cpu> =
+            positions_hbm.to_dm(&mut device.tdma);
+        let positions_spm: SpmTensor<i32, m![1], m![2], m![1 # 4], m![SB, SS], Cpu> =
+            positions_dm.to_spm(&mut device.tdma);
+        let len_hbm = HbmTensor::<i32, m![1], m![SB], Cpu>::from_value(&device.tdma, &Tensor::from_vec([2, 3]));
+        let len_dm: DmTensor<i32, m![1], m![2], m![1 # 256], m![SB], Cpu> = len_hbm.to_dm(&mut device.tdma);
+        let len_spm: SpmTensor<i32, m![1], m![2], m![1 # 4], m![SB], Cpu> = len_dm.to_spm(&mut device.tdma);
+
+        let output: DmTensor<i32, m![1], m![2], m![[SB, SS] # 64], m![SD], Cpu> = table
+            .gather::<m![SK], m![SD]>()
+            .by_positions::<m![SB, SS]>(&positions_spm)
+            .prefix_spm::<m![SS], _, _, _>(&len_spm, 0)
+            .to_dm(&mut device.tdma);
+
+        let expected = [20, 21, 12, 13, 0, 0, 0, 0, 14, 15, 18, 19, 10, 11, 0, 0];
+        assert_eq!(
+            output.to_hbm::<m![SB, SS, SD]>(&mut device.tdma).load().into_vec(),
+            expected
         );
     }
 

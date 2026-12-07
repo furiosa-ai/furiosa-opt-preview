@@ -2809,18 +2809,18 @@ limitations under the License.
 ---
 
 Apache License 2.0
-  - cargo-furiosa-opt 0.9.0+g01946fbb
-  - furiosa-mapping 0.9.0+g01946fbb
-  - furiosa-mapping-macro 0.9.0+g01946fbb
-  - furiosa-mapping-types 0.9.0+g01946fbb
-  - furiosa-opt-abi 0.9.0+g01946fbb
-  - furiosa-opt-common-ir 0.9.0+g01946fbb
-  - furiosa-opt-lower 0.9.0+g01946fbb
-  - furiosa-opt-lower-types 0.9.0+g01946fbb
-  - furiosa-opt-macro 0.9.0+g01946fbb
-  - furiosa-opt-rt 0.9.0+g01946fbb
-  - furiosa-opt-ipc 0.9.0+g01946fbb
-  - furiosa-opt-std 0.9.0+g01946fbb
+  - cargo-furiosa-opt 0.9.0+gee4e4c03
+  - furiosa-mapping 0.9.0+gee4e4c03
+  - furiosa-mapping-macro 0.9.0+gee4e4c03
+  - furiosa-mapping-types 0.9.0+gee4e4c03
+  - furiosa-opt-abi 0.9.0+gee4e4c03
+  - furiosa-opt-common-ir 0.9.0+gee4e4c03
+  - furiosa-opt-lower 0.9.0+gee4e4c03
+  - furiosa-opt-lower-types 0.9.0+gee4e4c03
+  - furiosa-opt-macro 0.9.0+gee4e4c03
+  - furiosa-opt-rt 0.9.0+gee4e4c03
+  - furiosa-opt-ipc 0.9.0+gee4e4c03
+  - furiosa-opt-std 0.9.0+gee4e4c03
   - abi_stable 0.11.3
   - abi_stable_derive 0.11.3
   - abi_stable_shared 0.11.0

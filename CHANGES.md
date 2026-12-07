@@ -19,6 +19,12 @@ How entries are written:
 
 ### Changed
 
+- Large kernels compile faster with unchanged emitted images: padded destination masks are read
+  directly from tensor mappings, core routines share their statements across operator copies,
+  unused-element pruning visits each loop level once, the scheduler moves operators instead of
+  copying them, structure inspection runs in parallel with EDF generation using a sweep-line
+  overlap pass, and PE C compilation emits constant byte tables as sized string literals with
+  GCC's `strlen` pass disabled.
 - The crates of a package share its compiled kernels: a kernel that the package's library, unit
   tests, integration tests and binaries launch with the same arguments compiles once, and each
   crate then reads it. A change to a kernel used by many test binaries recompiled it once per

@@ -13,10 +13,10 @@
 //! # Initialization / Entry (on CollectTensor / ContractTensor)
 //! ```text
 //! vector_init()                              → VectorInitTensor
-//!   ├─ vector_intra_slice_tag(TagMode) → VectorBranchTensor           { VeOrder::IntraFirst }
+//!   ├─ vector_intra_slice_tag(TagMode)       → VectorTagTensor              { VeOrder::IntraFirst }
 //!   ├─ vector_intra_slice_unzip(...)         → VectorTensorPair             { VeOrder::IntraFirst }
 //!   ├─ vector_inter_slice_reduce(op)         → VectorInterSliceReduceTensor { VeOrder::InterFirst }
-//!   └─ vector_cast()                        → VectorCastTensor
+//!   └─ vector_cast()                         → VectorCastTensor
 //! ```
 //!
 //! # Exit

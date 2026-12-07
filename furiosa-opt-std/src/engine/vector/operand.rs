@@ -1274,7 +1274,7 @@ mod tests {
 
     use super::*;
     use crate::engine::vector::branch::BitReq::{Ignore, One, Zero};
-    use crate::engine::vector::branch::{ExecutionId, VeOperandLayout};
+    use crate::engine::vector::branch::{TagBits, VeOperandLayout};
     use crate::tensor::Tensor;
 
     type Map = Broadcast<1>;
@@ -1288,10 +1288,10 @@ mod tests {
     /// where the operand carries no axis at all, which is what [`VrfStream`] reads it as.
     type VrfElement = Broadcast<8>;
 
-    /// The execution id `RAW` names. Every id in these tests is a literal, so the range check is the
+    /// The tag `RAW` names. Every tag in these tests is a literal, so the range check is the
     /// compiler's and there is nothing to unwrap.
-    fn id<const RAW: u8>() -> ExecutionId {
-        ExecutionId::new::<RAW>()
+    fn tag<const RAW: u8>() -> TagBits {
+        TagBits::new::<RAW>()
     }
 
     // Every test below opens at a `Branched` constructor the way kernel code does. Only the annotated
@@ -1367,7 +1367,7 @@ mod tests {
         let ([reg0, _, _], has_rf) = slots(&operand);
         let (reg0_guard, reg0_value) = reg0.unwrap();
         assert_eq!(reg0_value, 2.0);
-        assert!(reg0_guard.admits(id::<0>()) && !reg0_guard.admits(id::<0b1000>()));
+        assert!(reg0_guard.admits(tag::<0>()) && !reg0_guard.admits(tag::<0b1000>()));
         assert!(!has_rf);
 
         // The rf slot takes such a guard the same way, group 1 this time.
@@ -1376,7 +1376,7 @@ mod tests {
         let Some((rf_guard, RfPort::External(_, _))) = operand.rf_slot() else {
             panic!("a register read is `RfPort::External`")
         };
-        assert!(rf_guard.admits(id::<0b1000>()) && !rf_guard.admits(id::<0>()));
+        assert!(rf_guard.admits(tag::<0b1000>()) && !rf_guard.admits(tag::<0>()));
         assert!(operand.reg_slots().iter().all(|slot| slot.is_none()));
     }
 
@@ -1417,11 +1417,11 @@ mod tests {
 
         let (group0_guard, (operand0, operand1)) = reg0.unwrap();
         assert_eq!((operand0, operand1), (2.0, 1.0));
-        assert!(group0_guard.admits(id::<0>()) && !group0_guard.admits(id::<0b1000>()));
+        assert!(group0_guard.admits(tag::<0>()) && !group0_guard.admits(tag::<0b1000>()));
 
         let (group1_guard, (operand0, operand1)) = reg1.unwrap();
         assert_eq!((operand0, operand1), (3.0, 2.0));
-        assert!(group1_guard.admits(id::<0b1000>()) && !group1_guard.admits(id::<0>()));
+        assert!(group1_guard.admits(tag::<0b1000>()) && !group1_guard.admits(tag::<0>()));
 
         assert!(reg2.is_none() && !has_rf);
     }
@@ -1503,6 +1503,6 @@ mod tests {
         let Some((stash_guard, RfPort::Stash)) = operand.rf_slot() else {
             panic!("a stash read is `RfPort::Stash`")
         };
-        assert!(stash_guard.admits(id::<0b0001>()));
+        assert!(stash_guard.admits(tag::<0b0001>()));
     }
 }

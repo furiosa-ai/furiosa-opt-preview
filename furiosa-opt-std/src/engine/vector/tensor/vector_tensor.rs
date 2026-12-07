@@ -40,8 +40,7 @@ use crate::backend::internal::Backend as _;
 use crate::context::*;
 use crate::engine::vector::alu::RngdAlu;
 use crate::engine::vector::branch::{
-    BinaryBranchedOperand, ExecutionId, RfPort, TagGuard, TagMode, TernaryBranchedOperand, VeOperandLayout,
-    apply_branch_config,
+    BinaryBranchedOperand, RfPort, TagBits, TagGuard, TagMode, TernaryBranchedOperand, VeOperandLayout, apply_tag_mode,
 };
 use crate::engine::vector::cast::VectorCast;
 use crate::engine::vector::cast::{VectorCastTensor, cast_stream};
@@ -627,10 +626,10 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
     #[primitive(VectorInitTensor::vector_intra_slice_tag)]
     pub fn vector_intra_slice_tag(
         self,
-        branch: TagMode<D>,
-    ) -> VectorBranchTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, { VeOrder::IntraFirst }> {
+        tag_mode: TagMode<D>,
+    ) -> VectorTagTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, { VeOrder::IntraFirst }> {
         // ANCHOR_END: vector_intra_slice_tag
-        VectorBranchTensor::new(self.device, self.inner, branch)
+        VectorTagTensor::new(self.device, self.inner, tag_mode)
     }
 
     /// Enters VE intra-slice pipeline (two-group / unzip).
@@ -729,14 +728,14 @@ impl<
     #[primitive(VectorTensor::vector_intra_slice_tag)]
     pub fn vector_intra_slice_tag(
         self,
-        branch: TagMode<D>,
-    ) -> VectorBranchTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, { VeOrder::InterFirst }> {
-        VectorBranchTensor::new(self.device, self.data.inner, branch)
+        tag_mode: TagMode<D>,
+    ) -> VectorTagTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, { VeOrder::InterFirst }> {
+        VectorTagTensor::new(self.device, self.data.inner, tag_mode)
     }
 }
 
-/// Tensor after branch unit.
-pub type VectorBranchTensor<
+/// Tensor after the tag stage.
+pub type VectorTagTensor<
     'l,
     const T: Tu,
     D,
@@ -752,13 +751,13 @@ pub type VectorBranchTensor<
 > = VectorTensor<'l, T, stage::Tag, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>;
 
 impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, const VE_ORDER: VeOrder>
-    VectorBranchTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, VE_ORDER>
+    VectorTagTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, VE_ORDER>
 {
-    /// Creates a new VectorBranchTensor from inner tensor and branch configuration.
+    /// Creates a new VectorTagTensor from inner tensor and tag mode.
     pub fn new(
         device: &'l mut TuContext<{ T }>,
         inner: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
-        branch_config: TagMode<D>,
+        tag_mode: TagMode<D>,
     ) -> Self {
         assert_eq!(
             Packet::SIZE,
@@ -766,7 +765,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
             "VectorTensor requires Packet of 8 elements (one flit) in Way8 mode, got {}",
             Packet::SIZE,
         );
-        let tag = apply_branch_config(&inner, &branch_config);
+        let tag = apply_tag_mode(&inner, &tag_mode);
         Self::from_parts(device, inner, tag, VeState::new())
     }
 }
@@ -935,13 +934,12 @@ pub type VectorClipTensor<
 // Helper functions for applying operations with tag
 // ============================================================================
 
-/// The tag tensor's byte as an execution id.
+/// One element's tag as [`TagBits`].
 ///
-/// The tag unit writes four bits, so a wider value means the tensor was built by something other than
-/// `apply_branch_config` -- worth failing on rather than aliasing onto the low four bits.
-fn exec_id(raw: u8) -> ExecutionId {
-    ExecutionId::try_new(raw)
-        .unwrap_or_else(|| panic!("an execution id is four bits, but the tag tensor holds {raw:#04x}"))
+/// The tag stage writes four bits, so a wider value means the tags were built by something other than
+/// `apply_tag_mode` -- worth failing on rather than aliasing onto the low four bits.
+fn tag_bits(raw: u8) -> TagBits {
+    TagBits::try_new(raw).unwrap_or_else(|| panic!("a tag is four bits, but an element's tag is {raw:#04x}"))
 }
 
 /// Applies one VE pass: every cell takes the first filled slot of `operand` whose [`TagGuard`] its
@@ -986,15 +984,15 @@ fn apply_slots<'l, D: VeScalar, Mapping: M, L: VeOperandLayout<'l, D, Mapping>>(
         &data.inner,
         &port_rhs.inner,
         &tag.inner,
-        move |cell, port_cell, raw_id| {
-            let id = exec_id(raw_id);
+        move |cell, port_cell, raw_tag| {
+            let bits = tag_bits(raw_tag);
             for (guard, operand0, operand1) in regs.iter().flatten() {
-                if guard.admits(id) {
+                if guard.admits(bits) {
                     return combine(cell, *operand0, *operand1);
                 }
             }
             match port_slot {
-                Some((guard, operand1)) if guard.admits(id) => combine(cell, port_cell, operand1),
+                Some((guard, operand1)) if guard.admits(bits) => combine(cell, port_cell, operand1),
                 _ => cell,
             }
         },
@@ -1025,8 +1023,12 @@ pub(super) fn apply_unary_op_where<D: VeScalar, Mapping: M>(
     guard: TagGuard,
     op: impl Fn(D) -> D + Sync,
 ) -> Tensor<D, Mapping> {
-    let inner = CurrentBackend::zip_with(&data.inner, &tag.inner, move |cell, raw_id| {
-        if guard.admits(exec_id(raw_id)) { op(cell) } else { cell }
+    let inner = CurrentBackend::zip_with(&data.inner, &tag.inner, move |cell, raw_tag| {
+        if guard.admits(tag_bits(raw_tag)) {
+            op(cell)
+        } else {
+            cell
+        }
     });
     Tensor::from_inner(inner)
 }
@@ -1904,7 +1906,7 @@ impl<
             .unwrap_or_else(|error| panic!("{error}"));
         let (device, inner, tag, _) = self.into_parts();
         let input_elements = Time::SIZE * Packet::SIZE;
-        let tags = tag.into_vec().into_iter().map(exec_id).collect::<Vec<_>>();
+        let tags = tag.into_vec().into_iter().map(tag_bits).collect::<Vec<_>>();
         VectorFilterTensor::select(device, &inner.into_vec(), &tags, input_elements, guard)
     }
 
@@ -1989,7 +1991,7 @@ mod tests {
     /// `Max` makes the difference visible: applying both slots to cell 0 would give `max(0, 10, 50) = 50`
     /// where first match gives `max(0, 10) = 10`.
     ///
-    /// Bit 2 set is "negative" in the tag mode the branch-unit example uses.
+    /// Bit 2 set is "negative" in the tag mode `ve_elementwise_branched` uses.
     #[test]
     fn an_overlapping_later_slot_does_not_recombine_a_claimed_cell() {
         axes![A = 4];

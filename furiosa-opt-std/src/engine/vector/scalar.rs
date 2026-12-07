@@ -17,6 +17,9 @@ pub trait VeScalar: MaterializableScalar + sealed::Sealed {
     /// shadowing `PartialOrd::lt` at concrete call sites.
     fn lt_scalar(self, other: Self) -> bool;
 
+    /// `|self| < |other|`, as the branch unit's absolute comparisons order them.
+    fn lt_abs(self, other: Self) -> bool;
+
     /// Rereads `self`'s 32 bits as `D2`, leaving them untouched: the functional model of
     /// [`vector_reinterpret`](crate::prelude::VectorTensor::vector_reinterpret). A reinterpret, not a
     /// conversion: `1.0f32.reinterpret::<i32>()` is `0x3f80_0000`, not `1`. `D2 == Self` is the identity.
@@ -45,6 +48,10 @@ impl VeScalar for i32 {
     fn lt_scalar(self, other: Self) -> bool {
         self < other
     }
+
+    fn lt_abs(self, other: Self) -> bool {
+        self.unsigned_abs() < other.unsigned_abs()
+    }
 }
 
 impl VeScalar for f32 {
@@ -58,6 +65,10 @@ impl VeScalar for f32 {
 
     fn lt_scalar(self, other: Self) -> bool {
         self < other
+    }
+
+    fn lt_abs(self, other: Self) -> bool {
+        self.abs() < other.abs()
     }
 }
 

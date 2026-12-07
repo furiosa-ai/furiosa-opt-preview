@@ -1,4 +1,4 @@
-//! Tag Unit configuration for Vector Engine.
+//! Tag stage and branched operand configuration for Vector Engine.
 
 use std::fmt::{self, Debug, Display, Formatter};
 use std::marker::PhantomData;
@@ -11,10 +11,11 @@ use crate::tensor::Tensor;
 
 use super::scalar::VeScalar;
 
-// The guard vocabulary is shared with the compiler IR, so it lives in `furiosa-opt-common-ir` and is
-// re-exported here as part of this module's surface. `BranchedOperand` deliberately is not: a layout is
-// reached through [`Branched`](super::operand::Branched), the only thing that can build a good one.
-pub use furiosa_opt_common_ir::{BitReq, ExecutionId, GroupId, TagGuard};
+// The comparison and guard vocabulary is shared with the compiler IR, so it lives in
+// `furiosa-opt-common-ir` and is re-exported here as part of this module's surface. `BranchedOperand`
+// deliberately is not: a layout is reached through [`Branched`](super::operand::Branched), the only
+// thing that can build a good one.
+pub use furiosa_opt_common_ir::{BitReq, Cmp, GroupId, TagBits, TagGuard};
 
 // Named in the type aliases below, and in the op methods' signatures, so it has to be in scope here.
 use furiosa_opt_common_ir::BranchedOperand;
@@ -23,7 +24,7 @@ use furiosa_opt_common_ir::BranchedOperand;
 #[primitive(ve::TagMode)]
 #[derive(Debug, Clone, SmartDefault)]
 pub enum TagMode<D: VeScalar> {
-    /// No branching - all elements processed unconditionally with Tag = 0.
+    /// No branching - all elements processed unconditionally with tag 0.
     #[default]
     Zero,
     /// Toggle group id (0/1) based on axis index.
@@ -32,16 +33,14 @@ pub enum TagMode<D: VeScalar> {
         /// The group ID will be determined by (coordinate-along-axis % 2).
         axis: Ident,
     },
-    /// Set each branch id bit using comparison operations.
+    /// Set each tag bit from a comparison.
     Comparison([Cmp<D>; 4]),
-    // Withheld: neither runs on the host, and `ValidCount` does lower to the branch unit's augmenter,
-    // so a kernel naming it used to compile for the device and then panic on the host engine -- an op
-    // public on only one of the two paths. Restore a variant with its `apply_branch_config` arm.
+    // Withheld: neither variant has a host implementation. Restore one together with its
+    // `apply_tag_mode` arm.
     //
-    // /// Set branch id using valid count generator.
+    // /// Set the tag from the valid count generator.
     // ValidCount,
-    // /// Load execution IDs from VRF (previously stored by a Comparison pass).
-    // /// Lowers to a branch instruction with logging support, enabling cross-execution branch reuse.
+    // /// Load tags from VRF.
     // Vrf,
 }
 
@@ -64,61 +63,23 @@ impl<D: VeScalar + Display> Display for TagMode<D> {
     }
 }
 
-/// One comparison the branch unit runs against each element, typed by the stream it reads.
-///
-/// Each variant carries the boundary it compares against. `D` is the stream's scalar, so the boundary
-/// is checked against it: on an `f32` stream `Cmp::Less(0.0)` compiles and `Cmp::Less(0)` does not.
-///
-/// The `*Unsigned` pair compares the raw bit pattern as an unsigned integer, which is one hardware op
-/// whichever scalar the stream carries; it is not `Less` on some other `D`, so it keeps its own
-/// variants.
-#[primitive(ve::Cmp)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Cmp<D: VeScalar> {
-    /// Set the bit where the element equals the boundary.
-    Equal(D),
-    /// Set the bit where the element is less than the boundary.
-    Less(D),
-    /// Set the bit where the element is greater than the boundary.
-    Greater(D),
-    /// Set the bit where the element's bit pattern, read as unsigned, is less than the boundary's.
-    LessUnsigned(D),
-    /// Set the bit where the element's bit pattern, read as unsigned, is greater than the boundary's.
-    GreaterUnsigned(D),
-    /// Always set the bit.
-    True,
-    /// Never set the bit.
-    False,
+/// Evaluates a tag-stage [`Cmp`] on the stream's own scalar.
+pub(crate) trait CmpMatches<D> {
+    /// Whether `x` satisfies this comparison, in `D`'s own ordering.
+    fn matches(self, x: D) -> bool;
 }
 
-impl<D: VeScalar> Cmp<D> {
-    /// Whether `x` satisfies this comparison. No type dispatch: `D` is the stream's scalar, so the
-    /// comparison is the scalar's own. Takes `self` by value like [`TagGuard::matches`], the other
-    /// per-element predicate on this path.
+impl<D: VeScalar> CmpMatches<D> for Cmp<D> {
     #[inline]
-    pub(crate) fn matches(self, x: D) -> bool {
+    fn matches(self, x: D) -> bool {
         match self {
             Cmp::Equal(boundary) => x == boundary,
             Cmp::Less(boundary) => x.lt_scalar(boundary),
             Cmp::Greater(boundary) => boundary.lt_scalar(x),
-            Cmp::LessUnsigned(boundary) => x.to_raw_bits() < boundary.to_raw_bits(),
-            Cmp::GreaterUnsigned(boundary) => x.to_raw_bits() > boundary.to_raw_bits(),
+            Cmp::LessAbs(boundary) => x.lt_abs(boundary),
+            Cmp::GreaterAbs(boundary) => boundary.lt_abs(x),
             Cmp::True => true,
             Cmp::False => false,
-        }
-    }
-}
-
-impl<D: VeScalar + Display> Display for Cmp<D> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Equal(boundary) => write!(f, "={boundary}"),
-            Self::Less(boundary) => write!(f, "<{boundary}"),
-            Self::Greater(boundary) => write!(f, ">{boundary}"),
-            Self::LessUnsigned(boundary) => write!(f, "<u{boundary}"),
-            Self::GreaterUnsigned(boundary) => write!(f, ">u{boundary}"),
-            Self::True => write!(f, "true"),
-            Self::False => write!(f, "false"),
         }
     }
 }
@@ -197,21 +158,21 @@ impl<'l, D: VeScalar, Mapping: M> VeOperandLayout<'l, D, Mapping> for TernaryBra
     }
 }
 
-/// Applies branch unit to generate Tag for each element.
-pub(crate) fn apply_branch_config<D: VeScalar, Mapping: M>(
+/// Computes each element's tag from the tag mode.
+pub(crate) fn apply_tag_mode<D: VeScalar, Mapping: M>(
     data: &Tensor<D, Mapping>,
-    config: &TagMode<D>,
+    tag_mode: &TagMode<D>,
 ) -> Tensor<u8, Mapping> {
-    match config {
+    match tag_mode {
         TagMode::Zero => Tensor::zero(),
         TagMode::AxisToggle { axis } => Tensor::from_vec(axis_toggle_pattern(&Mapping::to_value(), axis)),
         TagMode::Comparison(cmps) => data.map(|x| {
-            let mut exec_id: u8 = 0;
+            let mut tag: u8 = 0;
             for (bit_pos, cmp) in cmps.iter().enumerate() {
                 let bit = if cmp.matches(x) { 0x1 } else { 0x0 };
-                exec_id |= bit << bit_pos;
+                tag |= bit << bit_pos;
             }
-            exec_id
+            tag
         }),
     }
 }
@@ -237,7 +198,7 @@ fn axis_toggle_pattern(mapping: &Mapping, axis: &Ident) -> Vec<u8> {
 mod tests {
     use furiosa_mapping::*;
 
-    use super::{BitReq, Cmp, ExecutionId, GroupId, TagGuard, TagMode, apply_branch_config, axis_toggle_pattern};
+    use super::{BitReq, Cmp, CmpMatches, GroupId, TagBits, TagGuard, TagMode, apply_tag_mode, axis_toggle_pattern};
     use crate::tensor::Tensor;
 
     /// `axis_toggle_pattern` decodes each cell's coordinate along the toggle axis (its digit in the
@@ -257,7 +218,7 @@ mod tests {
     /// pattern is written against, and that the ViSA translator and the hardware's comparator registers
     /// agree on.
     ///
-    /// The expected ids are hand-computed; reimplementing the bit loop here would pass whichever way the
+    /// The expected tags are hand-computed; reimplementing the bit loop here would pass whichever way the
     /// shift went.
     #[test]
     fn comparison_bits_land_in_cmp_order() {
@@ -265,9 +226,9 @@ mod tests {
         let cmps = [Cmp::Equal(0.0f32), Cmp::Greater(0.0), Cmp::Less(0.0), Cmp::True];
         let data = Tensor::<f32, m![A]>::from_vec([0.0, 1.5, -2.5]);
 
-        let tags = apply_branch_config(&data, &TagMode::Comparison(cmps));
+        let tags = apply_tag_mode(&data, &TagMode::Comparison(cmps));
 
-        // bit3 is `True` throughout, so every id has it set.
+        // bit3 is `True` throughout, so every tag has it set.
         assert_eq!(
             tags.into_vec(),
             vec![
@@ -283,18 +244,18 @@ mod tests {
     /// `bit i -> guard bit i`.
     ///
     /// Both halves are hand-computed, so reversing the bit order breaks this test even though
-    /// `TagGuard::matches` and `apply_branch_config` would still agree with each other.
+    /// `TagGuard::matches` and `apply_tag_mode` would still agree with each other.
     #[test]
     fn a_guard_selects_the_cells_its_comparison_matched() {
         axes![A = 4];
-        // Bit 0 is `Equal`, bit 1 `Greater`, bit 2 `Less` -- the tag mode the branch-unit example uses.
+        // Bit 0 is `Equal`, bit 1 `Greater`, bit 2 `Less` -- the tag mode `ve_elementwise_branched` uses.
         let cmps = [Cmp::Equal(0.0f32), Cmp::Greater(0.0), Cmp::Less(0.0), Cmp::True];
         let data = Tensor::<f32, m![A]>::from_vec([0.0, 1.5, -2.5, -0.0]);
-        let tags = apply_branch_config(&data, &TagMode::Comparison(cmps)).into_vec();
+        let tags = apply_tag_mode(&data, &TagMode::Comparison(cmps)).into_vec();
 
         let selects = |guard: TagGuard| {
             tags.iter()
-                .map(|id| guard.admits(ExecutionId::try_new(*id).expect("the tag unit writes four bits")))
+                .map(|tag| guard.admits(TagBits::try_new(*tag).expect("the tag stage writes four bits")))
                 .collect::<Vec<_>>()
         };
 
@@ -325,19 +286,13 @@ mod tests {
         assert!(Cmp::Equal(-0.0f32).matches(0.0));
     }
 
-    /// The `*Unsigned` pair compares raw bit patterns, not values, so a negative reads as large:
-    /// `-1.0f32` is `0xbf80_0000` against `1.0f32`'s `0x3f80_0000`, and `-1i32` is `0xffff_ffff`. This
-    /// is the whole reason they are separate variants rather than `Less`/`Greater` on another scalar,
-    /// and signed and unsigned disagree on exactly the negatives. Both scalars `Cmp<D>` is used at.
+    /// The `*Abs` pair compares absolute values, as the branch unit does, so the signs of the element
+    /// and the boundary do not matter. Both scalars `Cmp<D>` is used at.
     #[test]
-    fn unsigned_compares_read_the_bit_pattern_not_the_value() {
-        assert!(Cmp::GreaterUnsigned(1.0f32).matches(-1.0));
-        assert!(!Cmp::Greater(1.0f32).matches(-1.0));
-        assert!(Cmp::LessUnsigned(-1.0f32).matches(1.0));
-
-        assert!(Cmp::GreaterUnsigned(1i32).matches(-1));
-        assert!(!Cmp::Greater(1i32).matches(-1));
-        assert!(!Cmp::LessUnsigned(0i32).matches(-1), "nothing is below zero unsigned");
-        assert!(Cmp::Less(0i32).matches(-1), "but -1 is below zero signed");
+    fn absolute_compares_read_absolute_values() {
+        assert!(!Cmp::GreaterAbs(1.0f32).matches(-0.5));
+        assert!(Cmp::GreaterAbs(1.0f32).matches(-2.0));
+        assert!(Cmp::LessAbs(-2i32).matches(-1));
+        assert!(Cmp::GreaterAbs(i32::MAX).matches(i32::MIN));
     }
 }

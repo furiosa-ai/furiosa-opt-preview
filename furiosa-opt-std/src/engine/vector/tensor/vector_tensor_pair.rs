@@ -590,7 +590,7 @@ impl<
 // `vector_narrow_trim` is the bypass (no-op) form of Split: it only reinterprets
 // the Way8 flit's front 4 lanes as Way4 without emitting any hardware
 // instruction. In combination with a later `vector_widen_pad` (which also
-// bypass-pads in LIR as `Concat(Bypass)`), the group execution-id tensor gets
+// bypass-pads in LIR as `Concat(Bypass)`), the group tag tensor gets
 // zero-padded on the back 4 lanes, so the final `filter: Group::One`
 // compacts *only* the 4 originally-valid lanes per packet — silently producing
 // a different shape than the VE pipeline's declared output.
@@ -817,7 +817,7 @@ impl<
 
 // ============================================================================
 // vector_widen_pad is intentionally NOT available on `VectorTensorPair` — symmetric to the
-// `vector_narrow_trim` block above: its `Concat(Bypass)` LIR zero-pads exec-ids on the back 4
+// `vector_narrow_trim` block above: its `Concat(Bypass)` LIR zero-pads tags on the back 4
 // Way8 lanes, the same Way8-filter-vs-cache misalignment. Use the buffered `vector_widen_concat`,
 // or zip the pair first and call `vector_widen_pad` on the resulting single `VectorTensor`.
 // ============================================================================

@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 
 use furiosa_mapping::*;
 use furiosa_opt_common_ir::CollectBitmap;
-use furiosa_opt_common_ir::{ExecutionId, TagGuard};
+use furiosa_opt_common_ir::{TagBits, TagGuard};
 
 use crate::engine::vector::filtered_packets::{FilteredPackets, PacketCount};
 use furiosa_opt_macro::primitive;
@@ -117,7 +117,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
     pub(crate) fn select(
         device: &'l mut TuContext<{ T }>,
         data: &[D],
-        tags: &[ExecutionId],
+        tags: &[TagBits],
         input_elements: usize,
         guard: TagGuard,
     ) -> Self {
@@ -145,7 +145,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
 /// each slice emits, past `output_elements` too.
 fn pack_admitted<V: Copy>(
     data: &[V],
-    tags: &[ExecutionId],
+    tags: &[TagBits],
     input_elements: usize,
     output_elements: usize,
     packet_elements: usize,

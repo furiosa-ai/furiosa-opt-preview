@@ -1,5 +1,5 @@
-//! Branch-unit example: per-element branches driven by `TagMode::Comparison` tags and
-//! [`Branched`] operands whose [`TagGuard`] is a tag bit pattern.
+//! Tag stage and branched operand examples: per-element branches driven by
+//! `TagMode::Comparison` tags and [`Branched`] operands whose [`TagGuard`] is a tag bit pattern.
 //!
 //! The tag mode splits elements into zero / positive / negative, and each op below drives a
 //! slot per arm: mask negatives to zero, FMA the non-zeros, then clamp against a scale.
@@ -44,7 +44,7 @@ pub fn ve_elementwise_branched(
             Cmp::Equal(0.0),
             Cmp::Greater(0.0),
             Cmp::Less(0.0),
-            Cmp::LessUnsigned(-0.0),
+            Cmp::LessAbs(1.0),
         ]))
         .vector_logic(LogicBinaryOpF32::BitAnd, Branched::imm(negative, 0.0f32))
         .vector_narrow_split::<m![BA, BT / 4], m![BT % 4]>()
@@ -75,7 +75,7 @@ pub fn ve_elementwise_branched(
 /// Bit 1 is marked by a guarded *stash* read rather than an immediate, so the element lands back on its
 /// original value -- which also pins that the slot read the stash and not the running stream.
 #[device(chip = 1, pe = 1)]
-pub fn ve_branch_bit_order(
+pub fn ve_tag_bit_order(
     device: &mut Device,
     input: &HbmTensor<i32, Chip, m![BP, BA, BT]>,
 ) -> HbmTensor<i32, Chip, m![BP, BA, BT]> {

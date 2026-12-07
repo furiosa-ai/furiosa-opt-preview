@@ -15,9 +15,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `for _ in` loops compile when nested, or when both arms of a runtime `if` hold one: each loop's
   index is a variable of its own, no longer mistaken for a scalar an enclosing loop carries or a
   branch merges.
+- On the CPU, `Cmp::LessUnsigned` and `Cmp::GreaterUnsigned` (renamed below) compare absolute
+  values, as on the device, instead of raw bit patterns.
 
 ### Changed
 
+- `Cmp::LessUnsigned` and `Cmp::GreaterUnsigned` become `Cmp::LessAbs` and `Cmp::GreaterAbs`.
+- `VectorBranchTensor` becomes `VectorTagTensor`, named after the Vector Engine's tag stage
+  (`vector_intra_slice_tag`) that returns it.
+- `ExecutionId` becomes `TagBits`, the four-bit tag that `TagMode` sets and `TagGuard` reads.
 - `.cast()` becomes `.vector_cast()`, a Vector Engine stage between `vector_init()` and
   `vector_final()`. For a cast-only pass, replace `.cast::<OutD, OutPacket>()` with
   `.vector_init().vector_cast::<OutD, OutPacket>().vector_final()`.

@@ -147,7 +147,7 @@ pub trait InterSliceStage: Stage {}
 /// NOT supported: FxpToFp, IntraSliceReduce, Widen, FpToFxp
 pub trait Stashable: Stage {}
 
-/// Tag unit configuration stage.
+/// Tag stage.
 #[derive(Debug, Clone, Copy)]
 pub struct Tag;
 impl Stage for Tag {
@@ -278,7 +278,7 @@ impl Stage for InterSliceReduce {
 }
 impl InterSliceStage for InterSliceReduce {}
 
-/// Filter stage (applies branch filtering before output).
+/// Filter stage.
 #[derive(Debug, Clone, Copy)]
 pub struct Filter;
 impl Stage for Filter {

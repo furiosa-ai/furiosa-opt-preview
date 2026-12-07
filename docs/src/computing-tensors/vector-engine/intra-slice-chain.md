@@ -131,7 +131,7 @@ The typical use is a residual or skip-connection like `max(f(x), x)`, where the 
 Although stash is presented as a separate operand source, it is backed by the VRF: part of the current running tensor is stored in the VRF and read back from there.
 Whenever a Tensor Unit invocation uses stash, the compiler conservatively reserves 1,024 B of VRF capacity per slice for it, regardless of the actual amount of data stashed.
 If that invocation also reads a pre-loaded VRF tensor as an RHS operand, size the operand with this reservation in mind: stash and the RHS share the 8 KiB VRF, so at most 7 KiB per slice remains for the RHS.
-Call `vector_stash()` at any `Stashable` stage (`Branch`, `Logic`, `Fxp`, `Narrow`, `Fp`, `FpDiv`, `Clip`); the snapshot stays live until the Tensor Unit invocation ends and feeds any later binary or ternary call that takes `Stash`.
+Call `vector_stash()` at any `Stashable` stage (`Tag`, `Logic`, `Fxp`, `Narrow`, `Fp`, `FpDiv`, `Clip`); the snapshot stays live until the Tensor Unit invocation ends and feeds any later binary or ternary call that takes `Stash`.
 The slot is single-use (a second `vector_stash()` is a compile-time error) and typed, so an `f32` stash only feeds `f32` ops: a conversion or reinterpret between the write and the read has to be undone first.
 The stash is also read-once: it feeds exactly one later op (reading it moves the slot past `Occupied`, so a second `Stash` read is a compile-time error).
 A value that must be read more than once is not a stash: put it in a read-many VRF, passed as `&vrf`.
@@ -176,7 +176,7 @@ For example, `BinaryArgMode::Mode10` swaps the slots so `SubFxp` computes `opera
 Pair mode runs the chain on a tensor whose elements split into two interleaved groups, so an op can relate the two groups (e.g., pair-wise add, asymmetric scale).
 Entry is `vector_intra_slice_unzip()` directly after `vector_init()`, applied to a collected tensor that carries a 2-way grouping axis.
 Starting the chain with `vector_intra_slice_unzip()` precludes the [Filter](./filter.md) stage downstream.
-Under the hood, `vector_intra_slice_unzip()` derives each element's `GroupId` from its position along the 2-way grouping axis, driving the branch unit's count augmenter rather than any `TagMode`.
+Under the hood, `vector_intra_slice_unzip()` derives each element's `GroupId` from its position along the 2-way grouping axis, driving the branch unit's count mode rather than any `TagMode`.
 The tag the chain was started with is untouched, which is why this is the supported route to a group split and `TagMode::AxisToggle` is not.
 
 The flow has four steps:
@@ -230,7 +230,7 @@ both paths.
 | `TagMode` | How each tag bit is filled | Status |
 |-----------|----------------------------|--------|
 | `Zero` | All four bits are 0. Every element has tag = 0. | Works |
-| `Comparison([cmp0, cmp1, cmp2, cmp3])` | For each element `x`, bit `i` = `1` iff `cmp_i(x)` holds. Each `cmp_i` is a `Cmp<D>` carrying the boundary it compares against, typed by the stream's scalar so the boundary is checked against it: `Equal`, `Less`, `Greater`, `LessUnsigned`, `GreaterUnsigned`, `True`, `False`. The `*Unsigned` pair compares raw bit patterns. | Works |
+| `Comparison([cmp0, cmp1, cmp2, cmp3])` | For each element `x`, bit `i` = `1` iff `cmp_i(x)` holds. Each `cmp_i` is a `Cmp<D>` carrying the boundary it compares against, typed by the stream's scalar so the boundary is checked against it: `Equal`, `Less`, `Greater`, `LessAbs`, `GreaterAbs`, `True`, `False`. The `*Abs` pair compares absolute values. | Works |
 | `AxisToggle { axis }` | Bit 3 (`GroupId`) = `axis_index % 2` along `axis`. Bits 0..2 stay 0. | **Not compilable.** Runs on the host, but rejected with a kernel compile error when lowered. `vector_intra_slice_unzip()` is the supported way to get this grouping. |
 
 For example, with `i32` data and `Comparison([Cmp::Less(0), Cmp::Equal(5), Cmp::Greater(100), Cmp::True])`, an element `x = 7` yields bits `0/0/0/1` (LSB first), so its tag is `0b1000 = 8`.
@@ -241,7 +241,7 @@ different elements see different values.
 The rule is one sentence: with no condition write the operand bare, and with a condition name the
 hardware slot it drives, through `Branched`. `ve_elementwise_branched` in `furiosa-opt-examples` is a
 compiled kernel doing exactly that -- a guarded immediate with a trailing unconditional rf read -- and
-`ve_branch_bit_order` adds three immediates and a guarded stash read. Both are read here rather than
+`ve_tag_bit_order` adds three immediates and a guarded stash read. Both are read here rather than
 restated, so an API change breaks them instead of leaving prose behind.
 
 A `TagGuard` is `TagGuard::all()`, `TagGuard::group(id)` for one group, or `matches`/`not_matches` of a
@@ -263,7 +263,7 @@ that order is match priority, so an element takes the first slot whose guard it 
 unconditional slot is the pass's `else` with nothing after it.
 
 Two guards are rejected outright, because a slot carrying one is filled and inert while a pass has only
-four: `TagGuard::not_matches([Ignore, Ignore, Ignore, Ignore])`, which no execution id satisfies, and any slot placed
+four: `TagGuard::not_matches([Ignore, Ignore, Ignore, Ignore])`, which no tag satisfies, and any slot placed
 after an unconditional one. `TagGuard::matches([Ignore, Ignore, Ignore, Ignore])` is accepted and stored as
 `TagGuard::all()`, the same predicate spelled shorter.
 
@@ -366,7 +366,7 @@ Shape semantics:
 axes![A = 512, B = 2, S = 64];
 
 fn vector_narrow_split_semantics<'l, const T: Tu>(
-    input: VectorBranchTensor<'l, T, i32, m![1], m![B], m![S / 4 # 256], m![S % 4], m![A % 8], Fresh, { stage::VeOrder::IntraFirst }>,
+    input: VectorTagTensor<'l, T, i32, m![1], m![B], m![S / 4 # 256], m![S % 4], m![A % 8], Fresh, { stage::VeOrder::IntraFirst }>,
 ) -> VectorNarrowTensor<'l, T, i32, m![1], m![B], m![S / 4 # 256], m![S % 4, A / 4 % 2], m![A % 4], Fresh, { stage::VeOrder::IntraFirst }>
 {
     input.vector_narrow_split::<m![S % 4, A / 4 % 2], m![A % 4]>()
@@ -374,7 +374,7 @@ fn vector_narrow_split_semantics<'l, const T: Tu>(
 }
 
 fn vector_narrow_trim_semantics<'l, const T: Tu>(
-    input: VectorBranchTensor<'l, T, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 8], Fresh, { stage::VeOrder::IntraFirst }>,
+    input: VectorTagTensor<'l, T, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 8], Fresh, { stage::VeOrder::IntraFirst }>,
 ) -> VectorNarrowTensor<'l, T, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 4], Fresh, { stage::VeOrder::IntraFirst }>
 {
     input.vector_narrow_trim::<m![A % 2 # 4]>()
@@ -384,10 +384,10 @@ fn vector_narrow_trim_semantics<'l, const T: Tu>(
 # fn main() -> Result<(), Error> {
 # let mut device = Device::new(Topology { chips: 1, pes: 8 })?;
 # 
-# let i: VectorBranchTensor<'_, _, i32, m![1], m![B], m![S / 4 # 256], m![S % 4], m![A % 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorBranchTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
+# let i: VectorTagTensor<'_, _, i32, m![1], m![B], m![S / 4 # 256], m![S % 4], m![A % 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorTagTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
 # let _o = vector_narrow_split_semantics(i);
 # 
-# let i: VectorBranchTensor<'_, _, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorBranchTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
+# let i: VectorTagTensor<'_, _, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorTagTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
 # let _o = vector_narrow_trim_semantics(i);
 #
 # Ok(())
@@ -500,14 +500,14 @@ fn vector_widen_pad_semantics<'l, const T: Tu>(
 # fn main() -> Result<(), Error> {
 # let mut device = Device::new(Topology { chips: 1, pes: 8 })?;
 # 
-# let i: VectorBranchTensor<'_, _, i32, m![1], m![B], m![S / 4 # 256], m![R, A / 4 % 2], m![A % 4 # 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorBranchTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
+# let i: VectorTagTensor<'_, _, i32, m![1], m![B], m![S / 4 # 256], m![R, A / 4 % 2], m![A % 4 # 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorTagTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
 # let i = i
 #     .vector_narrow_trim::<m![A % 4]>()
 #     .vector_intra_slice_reduce::<R, m![A / 4 % 2], m![A % 4]>(IntraSliceReduceOpI32::AddSat);
 # 
 # let _o = vector_widen_concat_semantics(i);
 # 
-# let i: VectorBranchTensor<'_, _, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorBranchTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
+# let i: VectorTagTensor<'_, _, f32, m![1], m![B], m![A / 2], m![1], m![A % 2 # 8], Fresh, { stage::VeOrder::IntraFirst }> = VectorTagTensor::new(&mut device.main, Tensor::zero(), TagMode::Zero);
 # let i = i.vector_narrow_trim::<m![A % 2 # 4]>().vector_fp_unary(FpUnaryOp::Exp);
 # let _o = vector_widen_pad_semantics(i);
 #
@@ -579,7 +579,7 @@ So a value reaches a reader of the other scalar by reinterpreting first and stas
 
 ### `i32` Pipeline
 
-A minimal `i32` chain that adds a constant after branching.
+A minimal `i32` chain that adds a constant after the tag stage.
 The Fxp stage runs 8-way, so no narrow or widen is needed.
 
 ```rust

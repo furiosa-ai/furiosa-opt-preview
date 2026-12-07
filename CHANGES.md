@@ -19,6 +19,13 @@ How entries are written:
 
 ### Changed
 
+- A build reads a kernel that any earlier build compiled from the same request, also after a
+  build of other sources: `<FURIOSA_OPT_OUT_DIR>/shared` keeps each compiled request under a name
+  made from its content. Builds of different source trees that share a kernel directory, such
+  as a cache that several branches restore and save, no longer compile each other's kernels
+  again. The directory grows until it is deleted, as `cargo clean` does for the default one. A
+  stored kernel that a build reads is marked as modified, at most once a day, so a store that
+  drops files by age keeps the kernels still in use.
 - Large kernels compile faster with unchanged emitted images: padded destination masks are read
   directly from tensor mappings, core routines share their statements across operator copies,
   unused-element pruning visits each loop level once, the scheduler moves operators instead of

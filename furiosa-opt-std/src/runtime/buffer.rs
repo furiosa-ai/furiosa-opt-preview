@@ -11,10 +11,11 @@ use crate::runtime::{CurrentBackend, Kind, Usage};
 /// [`HbmTensor`](crate::tensor::memory::HbmTensor) takes by `TryFrom` and gives back by
 /// `into_buffer`. [`HbmBuffer::slice`] picks chips and a byte range of each, for a transfer or,
 /// through `HbmTensorView::try_from`, a typed tensor view. It splits into disjoint owners with
-/// `split_at`, and has no `Clone`; `alias` makes a second owner. Compiled launches reuse chip-local
-/// memory in submission order, and a transfer waits for the device work submitted before it on its
-/// bytes; a launch that conflicts with multi-chip peer memory, or with a transfer in flight, is
-/// `DeviceError::Busy`. `addr()` is where it starts.
+/// `split_at`, and has no `Clone`; `alias` makes a second owner. Compiled launches reuse
+/// memory in submission order under their executable's ordering contract, including peer accesses,
+/// and a transfer waits for the device work submitted before it on its bytes; a launch that
+/// conflicts with other work outside that ordered overlap is `DeviceError::Busy`.
+/// `addr()` is where it starts.
 pub struct HbmBuffer<B: Runtime = CurrentBackend>(pub(crate) B::Buffer);
 
 impl<B: Backend> HbmBuffer<B> {

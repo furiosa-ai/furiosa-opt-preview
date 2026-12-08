@@ -9,7 +9,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
 use super::{Access, Allocation, BufferSlice};
-use crate::memory::Kind;
 use crate::pinned::{DmaBuf, Registration};
 use crate::{Error, Result};
 
@@ -136,7 +135,7 @@ impl Lease {
         }
         let record = self.records.get(self.len).ok_or(Error::Capacity)?;
         if !queued {
-            active.admits(&request, self.owner.on(&request.allocation))?;
+            active.admits(&request, self.owner)?;
         }
         let sequence = active.admitted;
         active.insert(
@@ -169,11 +168,8 @@ impl Lease {
                 .active()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let owner = self.owner.on(&region.allocation);
-            region.owner.set(owner);
-            if let Owner::Ordered(_) = owner {
-                active.unordered -= 1;
-            }
+            region.owner.set(self.owner);
+            active.unordered -= 1;
         }
     }
 
@@ -307,19 +303,6 @@ pub(crate) enum Owner {
     Ordered(u64),
     #[default]
     Unordered,
-}
-
-impl Owner {
-    fn on(self, allocation: &Memory) -> Self {
-        match allocation {
-            Memory::Device(allocation)
-                if allocation.kind == Kind::DramShared && allocation.allocator.topology().chips > 1 =>
-            {
-                Self::Unordered
-            }
-            Memory::Device(_) | Memory::Host(_, _) => self,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -570,6 +553,46 @@ mod tests {
         crate::test::allocator(0..bytes.next_multiple_of(512), bytes.next_multiple_of(512))
             .alloc(Kind::Dram, bytes)
             .unwrap()
+    }
+
+    /// Memory placement does not change ordered overlap, external exclusion, or batch rollback.
+    #[test]
+    fn admits_device_memory_uniformly() {
+        for chips in [&[0][..], &[0, 1][..]] {
+            let device = crate::test::device(chips, 8);
+            for kind in [Kind::Dram, Kind::Sram, Kind::DramShared] {
+                let buffer = device.alloc(kind, 256).unwrap();
+                let view = buffer.slice(..).unwrap();
+                let mut first = Lease::new(1);
+                let mut next = Lease::new(2);
+                first.set_owner(Owner::Ordered(1));
+                next.set_owner(Owner::Ordered(2));
+                for before in [Read, Write] {
+                    first.extend([(view, before)]).unwrap();
+                    for after in [Read, Write] {
+                        next.extend([(view, after)]).unwrap();
+                        next.clear();
+                        assert_eq!(
+                            Lease::acquire([(view, after)]).err(),
+                            (before == Write || after == Write).then_some(Error::Busy),
+                        );
+                    }
+                    first.clear();
+                }
+
+                assert_eq!(next.extend([(view, Write), (view, Read)]), Err(Error::Busy));
+                first.extend([(view, Write)]).unwrap();
+                let other = device.alloc(Kind::Dram, 256).unwrap();
+                let other = other.slice(..).unwrap();
+                let _user = Lease::acquire([(other, Write)]).unwrap();
+                for regions in [[(view, Read), (other, Read)], [(other, Read), (view, Read)]] {
+                    assert_eq!(next.extend(regions), Err(Error::Busy));
+                }
+                first.clear();
+                // Neither failed batch retained even the region it could acquire.
+                assert!(Lease::acquire([(view, Write)]).is_ok());
+            }
+        }
     }
 
     /// Two batches that queue the same two allocations in opposite orders, at the same time, wait

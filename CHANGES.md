@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   branch merges.
 - On the CPU, `Cmp::LessUnsigned` and `Cmp::GreaterUnsigned` (renamed below) compare absolute
   values, as on the device, instead of raw bit patterns.
+- A write through a tile of a mutable parameter outside any loop or branch, such as a transfer
+  into `out.view_mut().tile::<..>(i)`, reaches `out`, which the kernel returned unchanged. A write
+  into a mutable parameter inside a runtime `if` arm, through `out.view_mut()` or into `out` itself,
+  is no longer refused with "writable parameter .. holds no output slot".
 
 ### Changed
 
@@ -43,6 +47,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `TuTensor` takes a time extent `E` after the backend `B`, `FixedPackets` by default.
   `VectorFilterTensor`, `VectorCastTensor`, `VectorFinalTensor`, `CommitTrimTensor` and
   `CommitCastTensor` take `E` the same way.
+- Ordered launches use the same admission rules for `DramShared`, `Dram`, and `Sram`, including
+  on multiple chips. Peer-shared memory no longer has a separate exclusion or retry path;
+  executables must order peer accesses before the next launch can reuse the memory.
 
 ### Added
 
@@ -76,9 +83,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the view must not be a tile; tile the result to pick cells.
 - `to_vrf` and `to_vrf_view` support `i4` storage alongside `f32` and `i32`, including from
   finalized Vector Engine output. VRF operand reads still accept only `f32` and `i32`.
-- `#[bound(MAX)]` allows a device `for` loop to end at a value known only at run time, such as
-  `0..count`; on the device, the body runs `min(count, MAX)` times. A compile-time end must equal
-  `MAX`. On the CPU backend, the loop panics once its index reaches `MAX`.
+- A device `for` loop may end at a value known only at run time, such as `0..count`; on the device,
+  the body runs `count` times, or zero times for a negative end. `#[bound(MAX)]` caps such a loop:
+  the body runs `min(count, MAX)` times. A compile-time end must equal `MAX`. On the CPU backend,
+  the loop panics once its index reaches `MAX`.
 - `Device::per_cluster(args, |ctx, locals| ..)` runs scalar scratchpad computations in every cluster
   on every chip in the device, including argument padding. Pass `&SpmTensor` for local reads and
   `&mut SpmTensor` for local reads and writes. The body is an `Fn` closure, and the scalars it
@@ -118,6 +126,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `device.pdma.to_host(pairs)` copies a batch of HBM slices into host bytes in one runtime read, on
   the terms of `to_hbm(pairs)`; `HostBufferSliceMut::split_at` divides one host buffer among its
   pairs.
+- A device function may build a local enum, such as `Option`, pass it to a helper and `match` or
+  `if let` it: the variant is known at compile time, so the match selects its arm. A runtime branch
+  or loop may change an enum's fields but not its variant. An enum device-function parameter, a
+  negative discriminant and a `match` arm on a negative `isize` are refused with an error.
 
 ## [v0.10.0]
 

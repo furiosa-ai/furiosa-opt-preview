@@ -35,6 +35,7 @@ pub mod memset;
 pub mod mnist;
 pub mod moe;
 pub mod negative;
+pub mod ordered_launches;
 pub mod padded_axis_tile;
 pub mod param;
 pub mod pe_count;

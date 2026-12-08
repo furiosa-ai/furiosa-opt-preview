@@ -23,10 +23,13 @@ async fn run(entry: &registry::Entry) -> Result<()> {
 
 - **Submitted work runs to completion.** Dropping or forgetting the future of a launch or a transfer
   cancels nothing; its memory stays held until the device answers.
-- **Conflicting work waits or is refused, never races.** A launch that needs bytes other work holds
-  fails with `Error::Busy`; a transfer waits for the work admitted before it on its bytes. A launch
-  is admitted when it is called, a transfer when it is first polled. Launches on one device run in
-  submission order.
+- **Conflicting work is excluded unless ordered executables guarantee access order.** A launch is
+  admitted when called and fails with `Error::Busy` on a non-exempt conflict; a transfer is admitted
+  on its first poll and waits for earlier conflicting work on its bytes.
+  The runtime submits launches in the same order to every cluster, and distinct ordered launches
+  may overlap `Dram`, `Sram`, and `DramShared` under the [`Function::ordered`](src/function/mod.rs)
+  safety contract, which requires their executables to order conflicting caller-memory accesses
+  across participating clusters and chips, including peer DMA.
 - **A device failure is sticky.** Once submitted work fails on the device, the device refuses all
   later work with that error, and every allocation the failed work could have written is
   `Error::Poisoned`. A failure answer does not say whether device code ran, so even a refused

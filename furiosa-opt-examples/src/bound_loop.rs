@@ -1,4 +1,4 @@
-//! Loops bounded by `#[bound(MAX)]`, whose end may be known only at run time.
+//! Loops whose end may be known only at run time, optionally bounded by `#[bound(MAX)]`.
 
 use furiosa_opt_std::prelude::*;
 
@@ -35,6 +35,18 @@ pub fn loop_with_runtime_end(device: &mut Device, input: &Tensor, count: &HbmSca
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma);
     #[bound(4)]
+    for _ in 0..count {
+        increment(device, &mut row);
+    }
+    row.to_hbm(&mut device.tdma)
+}
+
+/// Adds `count.max(0)` to every input element: without `#[bound]` the loop runs to its runtime end,
+/// however large.
+#[device(chip = 1, pe = 1)]
+pub fn loop_with_unbounded_runtime_end(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    let count = count.to_spm(&mut device.tdma);
     for _ in 0..count {
         increment(device, &mut row);
     }

@@ -19,11 +19,11 @@ use profile::{Profile, Report};
 ///
 /// # Safety
 /// The image's code must access only its slots, with the modes its inputs and outputs give, as
-/// the compiler's images of [`entries`](super::entries) do. Every chip must end those accesses,
-/// indirect and host DMA included, before its first cluster answers, as [`Function::ordered`]
-/// requires: the compiler ends every image with a DRAM drain and an all-cluster rendezvous. Private
-/// stacks must remain inaccessible to callers and their reuse must be ordered by the generated
-/// synchronization.
+/// the compiler's images of [`entries`](super::entries) do. The image must order conflicting
+/// caller-memory accesses between launches across clusters and chips, including indirect, host,
+/// and peer DMA, as [`Function::ordered`] requires. A chip-local drain and rendezvous alone do
+/// not order accesses from peers. Private stacks must remain inaccessible to callers and their
+/// reuse must be ordered by the generated synchronization.
 pub async unsafe fn load(
     image: &[u8],
     name: String,
@@ -74,9 +74,9 @@ pub async unsafe fn load(
         profile,
     };
     let capacity = operand::SLOTS + binder.signature.slots.len();
-    // SAFETY: binding checks caller regions and modes; generated code confines its effects to
-    // those operands and private compiler storage ordered by its DRAM-reuse synchronization, and
-    // its exit drain and rendezvous end them on every chip before any cluster answers.
+    // SAFETY: binding checks caller regions and modes. The caller guarantees that the image
+    // confines its effects to those operands and private compiler storage, and orders conflicting
+    // caller-memory accesses between launches across clusters and chips, including peer accesses.
     unsafe {
         Function::load(
             device,

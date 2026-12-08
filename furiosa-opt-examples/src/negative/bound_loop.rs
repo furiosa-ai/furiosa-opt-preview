@@ -59,17 +59,6 @@ pub fn bound_exceeds_index(device: &mut Device, input: &Tensor, count: &HbmScala
     row.to_hbm(&mut device.tdma)
 }
 
-/// A runtime loop end requires an explicit bound.
-#[device(chip = 1, pe = 1)]
-pub fn missing_bound(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
-    let mut row: Row = input.to_dm(&mut device.tdma);
-    let count = count.to_spm(&mut device.tdma);
-    for _ in 0..count {
-        increment(device, &mut row);
-    }
-    row.to_hbm(&mut device.tdma)
-}
-
 /// A declared bound of zero, though a bound must be at least one.
 #[device(chip = 1, pe = 1)]
 pub fn zero_bound(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {

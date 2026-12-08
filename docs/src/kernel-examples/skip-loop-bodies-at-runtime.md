@@ -2,8 +2,8 @@
 
 A kernel can use a runtime scalar to execute only the useful part of a statically bounded workload.
 The host stores the value in `HbmScalar<T>`, the kernel loads it into SPM with `to_spm`, and a normal `if` guards the operations that may be skipped.
-Alternatively, `#[bound(MAX)]` lets a loop end at the runtime value directly.
-The tensor shapes and the loop's maximum trip count remain compile-time constants.
+Alternatively, a loop can end at the runtime value directly, optionally capped by `#[bound(MAX)]`.
+The tensor shapes remain compile-time constants.
 
 This pattern fits MoE expert blocks, variable-length batches, and other kernels with a known maximum amount of work and a runtime valid count.
 
@@ -136,10 +136,40 @@ for expert in 0..Expert::SIZE {
 }
 ```
 
+## End a Loop at a Runtime Value
+
+Instead of writing the guard, a loop can end at the runtime value directly:
+
+```rust
+# #![feature(proc_macro_hygiene, register_tool, stmt_expr_attributes)]
+# #![register_tool(furiosa_opt)]
+# extern crate furiosa_opt_std;
+# extern crate tokio;
+# use furiosa_opt_std::prelude::*;
+# fn run_expert(_: usize) {}
+# #[device]
+# fn example(device: &mut Device, active_experts: &HbmScalar<usize>) {
+#     let active_experts = active_experts.to_spm(&mut device.tdma);
+for expert in 0..active_experts {
+    run_expert(expert);
+}
+# }
+# #[tokio::main]
+# async fn main() -> Result<(), Error> {
+#     let mut device = Device::new(example.topology())?;
+#     let active_experts = HbmScalar::from_host(2usize, &mut device.pdma).await?;
+#     launch(example, (&mut device, &active_experts)).await?;
+#
+#     Ok(())
+# }
+```
+
+On the device, the body runs exactly `active_experts` times, and a negative end of a signed loop
+runs it zero times.
+
 ## Bound a Runtime Loop End
 
-Instead of writing the guard, a loop can end at the runtime value directly when
-`#[bound(MAX)]` declares a compile-time maximum of that end:
+`#[bound(MAX)]` declares a compile-time maximum of the runtime end:
 
 ```rust
 # #![feature(proc_macro_hygiene, register_tool, stmt_expr_attributes)]
@@ -167,10 +197,9 @@ for expert in 0..active_experts {
 # }
 ```
 
-On the device, this compiles to the guarded loop above: `MAX` iterations with the body run only
-while the index is below the end, so choose the smallest `MAX` that every end the kernel produces
-stays within. Keep the end at or below `MAX`: above it, the device runs the body only `MAX` times,
-and the CPU backend panics once the index reaches `MAX`.
+On the device, the body runs as many times as the end says, as without the bound. Keep the end
+at or below `MAX`: above it, the device runs the body only `MAX` times, and the CPU backend panics
+once the index reaches `MAX`.
 
 `MAX` is a `usize` constant expression of at least 1 and may use generic parameters, such as
 `#[bound(Tile::SIZE)]` in a helper generic over `Tile`. It must fit the loop index type, so an

@@ -62,8 +62,27 @@ fn ordered(device: &Arc<Device>) -> Function {
     }
 }
 
+/// A device failure refuses a different function even when the failed launch only read its memory.
+#[test]
+fn refuses_ordered_launch_after_another_function_failed() {
+    for kind in [Kind::Dram, Kind::Sram, Kind::DramShared] {
+        let (device, _) = crate::test::running(&[0, 1], 8);
+        let first = ordered(&device);
+        let second = ordered(&device);
+        let buffer = device.alloc(kind, 256).unwrap();
+        let view = buffer.slice(..).unwrap();
+        let mut launch = first.launch([Argument::Read(view)]).unwrap();
+        let error = Error::Device("lost completion".into());
+        device.driver.poison.set(error.clone());
+        device.launches.complete(Contention::Skip);
+        assert_eq!(observe(&mut launch), Poll::Ready(Err(error.clone())));
+        assert_eq!(second.launch([Argument::Write(view)]).err(), Some(error));
+        device.driver.stop();
+    }
+}
+
 /// Distinct ordered launches of one device share memory before completion, aliases and indirect
-/// uses included, except peer-visible memory; every other overlap is excluded.
+/// uses included, for every memory kind and chip count; every other overlap is excluded.
 #[test]
 fn admits_overlap_only_between_ordered_launches() {
     for (chips, kind) in [
@@ -72,6 +91,7 @@ fn admits_overlap_only_between_ordered_launches() {
         (&[0][..], Kind::DramShared),
         (&[0, 1][..], Kind::Dram),
         (&[0, 1][..], Kind::Sram),
+        (&[0, 1][..], Kind::DramShared),
     ] {
         for access in [Access::Read, Access::Write] {
             for case in 0..4 {
@@ -136,34 +156,6 @@ fn admits_overlap_only_between_ordered_launches() {
         );
         crate::test::answer(&file, 2);
         device.launches.complete(Contention::Skip);
-    }
-
-    // Peer-visible memory excludes conflicting compiled launches, including indirect uses.
-    {
-        for access in [Access::Read, Access::Write] {
-            for case in 0..4 {
-                let (device, file) = crate::test::running(&[0, 1], 8);
-                let function = ordered(&device);
-                let buffer = device.alloc(Kind::DramShared, 256).unwrap();
-                let alias = buffer.alias(..).unwrap();
-                let mut first = match case {
-                    0 | 1 => function.launch([Argument::Write(buffer.slice(..).unwrap())]),
-                    _ => function.launch_holding([], &[(buffer.slice(..).unwrap(), Access::Write)]),
-                }
-                .unwrap();
-                let view = alias.slice(..).unwrap();
-                let second = match case {
-                    0 | 2 => function.launch([match access {
-                        Access::Read => Argument::Read(view),
-                        Access::Write => Argument::Write(view),
-                    }]),
-                    _ => function.launch_holding([], &[(view, access)]),
-                };
-                assert!(matches!(second, Err(Error::Busy)), "{access:?}/case {case}");
-                crate::test::answer(&file, 1);
-                assert_eq!(observe(&mut first), Poll::Ready(Ok(())));
-            }
-        }
     }
 
     // Generic tasks exclude both generic and compiled dependencies in either submission order.

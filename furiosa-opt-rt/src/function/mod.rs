@@ -82,8 +82,10 @@ impl Function {
     /// Allows overlapping caller memory between distinct ordered launches on this device.
     ///
     /// # Safety
-    /// Every chip must finish caller-memory accesses before its first cluster answers, including
-    /// indirect and host DMA. Peer-shared memory stays exclusive; generic tasks must not opt in.
+    /// Every caller-memory access must finish before a conflicting access from a later ordered
+    /// launch can begin, including indirect, host, and peer DMA. The executable must enforce
+    /// this ordering across clusters and chips; admission treats every device memory kind alike.
+    /// Generic tasks must not opt in.
     pub unsafe fn ordered(self) -> Self {
         Self { ordered: true, ..self }
     }

@@ -251,8 +251,9 @@ impl<'a, B: Backend> From<&'a mut HbmBuffer<B>> for HbmBufferSliceMut<'a, B> {
 }
 
 /// Host memory for transfers: page-locked where the system provides it, so a transfer reads or
-/// writes it directly and asynchronously; otherwise ordinary memory, whose transfer completes before
-/// its first poll returns. CPU access through `Deref` waits for any transfer still using it.
+/// writes it directly and asynchronously; otherwise ordinary memory, such as a `Vec<u8>` or an
+/// owner the caller allocated ([`HostBuffer::from_owner`]), whose transfer completes before its
+/// first poll returns. CPU access through `Deref` waits for any transfer still using it.
 ///
 /// # Panics
 /// CPU access panics if failed device work leaves the pinned buffer's contents unknown.
@@ -260,28 +261,34 @@ pub struct HostBuffer(HostMemory);
 
 enum HostMemory {
     Pinned(furiosa_opt_rt::Pinned),
-    Pageable(Vec<u8>),
+    Pageable(Box<dyn Owner>),
 }
+
+/// Ordinary memory a [`HostBuffer`] can own.
+trait Owner: AsRef<[u8]> + AsMut<[u8]> + Send + Sync {}
+
+impl<T: AsRef<[u8]> + AsMut<[u8]> + Send + Sync> Owner for T {}
 
 impl HostBuffer {
     /// `len` zeroed bytes, page-locked where the system provides it.
     pub fn zero(len: usize) -> Self {
         // ponytail: an allocation that cannot be page-locked stays usable, only synchronous.
-        Self(
-            furiosa_opt_rt::Pinned::zeroed(len).map_or_else(|_| HostMemory::Pageable(vec![0; len]), HostMemory::Pinned),
-        )
+        furiosa_opt_rt::Pinned::zeroed(len)
+            .map_or_else(|_| Self::from(vec![0; len]), |pinned| Self(HostMemory::Pinned(pinned)))
     }
 
-    /// `bytes` as they are, in ordinary memory.
-    pub fn from_vec(bytes: Vec<u8>) -> Self {
-        Self(HostMemory::Pageable(bytes))
+    /// `owner`'s bytes as they are, in ordinary memory the caller allocated (such as a HugeTLB or
+    /// file mapping). The buffer owns `owner` and drops it whole; callers whose mapping is longer
+    /// than the bytes a tensor needs expose only the active slice through `AsRef<[u8]>` / `AsMut<[u8]>`.
+    pub fn from_owner(owner: impl AsRef<[u8]> + AsMut<[u8]> + Send + Sync + 'static) -> Self {
+        Self(HostMemory::Pageable(Box::new(owner)))
     }
 
     /// Bytes of memory. Unlike the slice `Deref` gives, it does not wait for transfers using it.
     pub fn len(&self) -> usize {
         match &self.0 {
             HostMemory::Pinned(pinned) => pinned.len(),
-            HostMemory::Pageable(bytes) => bytes.len(),
+            HostMemory::Pageable(owner) => (**owner).as_ref().len(),
         }
     }
 
@@ -298,9 +305,10 @@ impl HostBuffer {
     /// The same bytes, moved to page-locked memory; empty or already pinned memory stays.
     pub(crate) fn pin(self) -> Result<Self, Error> {
         match self.0 {
-            HostMemory::Pageable(bytes) if !bytes.is_empty() => {
+            HostMemory::Pageable(owner) if !(*owner).as_ref().is_empty() => {
+                let bytes = (*owner).as_ref();
                 let mut pinned = furiosa_opt_rt::Pinned::zeroed(bytes.len())?;
-                pinned.copy_from_slice(&bytes);
+                pinned.copy_from_slice(bytes);
                 Ok(Self(HostMemory::Pinned(pinned)))
             }
             memory => Ok(Self(memory)),
@@ -313,7 +321,7 @@ impl HostBuffer {
             std::slice::try_range(bytes, ..self.len()).ok_or(Error::Invalid("the range is outside the host buffer"))?;
         Ok(HostBufferSlice(match &self.0 {
             HostMemory::Pinned(pinned) => pinned.slice(bytes),
-            HostMemory::Pageable(memory) => memory[bytes].into(),
+            HostMemory::Pageable(owner) => (**owner).as_ref()[bytes].into(),
         }))
     }
 
@@ -323,7 +331,7 @@ impl HostBuffer {
             std::slice::try_range(bytes, ..self.len()).ok_or(Error::Invalid("the range is outside the host buffer"))?;
         Ok(HostBufferSliceMut(match &mut self.0 {
             HostMemory::Pinned(pinned) => pinned.slice_mut(bytes),
-            HostMemory::Pageable(memory) => (&mut memory[bytes]).into(),
+            HostMemory::Pageable(owner) => (&mut (**owner).as_mut()[bytes]).into(),
         }))
     }
 }
@@ -334,7 +342,7 @@ impl Deref for HostBuffer {
     fn deref(&self) -> &[u8] {
         match &self.0 {
             HostMemory::Pinned(pinned) => pinned,
-            HostMemory::Pageable(memory) => memory,
+            HostMemory::Pageable(owner) => (**owner).as_ref(),
         }
     }
 }
@@ -343,7 +351,7 @@ impl DerefMut for HostBuffer {
     fn deref_mut(&mut self) -> &mut [u8] {
         match &mut self.0 {
             HostMemory::Pinned(pinned) => pinned,
-            HostMemory::Pageable(memory) => memory,
+            HostMemory::Pageable(owner) => (**owner).as_mut(),
         }
     }
 }
@@ -370,26 +378,25 @@ impl<T: AsRef<[u8]> + ?Sized> From<&T> for HostBuffer {
 /// The vector's memory as it is: ordinary memory.
 impl From<Vec<u8>> for HostBuffer {
     fn from(bytes: Vec<u8>) -> Self {
-        Self(HostMemory::Pageable(bytes))
+        Self::from_owner(bytes)
     }
 }
 
+/// A copy of the buffer's bytes.
 impl From<HostBuffer> for Vec<u8> {
     fn from(host: HostBuffer) -> Self {
-        match host.0 {
-            HostMemory::Pinned(pinned) => pinned.to_vec(),
-            HostMemory::Pageable(bytes) => bytes,
-        }
+        host.to_vec()
     }
 }
 
-/// A copy in the same kind of memory, so every copy transfers as the original does; pinned memory
-/// the system no longer provides falls back as [`HostBuffer::zero`] does.
+/// A copy in the same kind of memory, so every copy transfers as the original does: ordinary
+/// memory copies into a `Vec<u8>`, and pinned memory the system no longer provides falls back as
+/// [`HostBuffer::zero`] does.
 impl Clone for HostBuffer {
     fn clone(&self) -> Self {
         match &self.0 {
             HostMemory::Pinned(pinned) => Self::from(&**pinned),
-            HostMemory::Pageable(bytes) => Self(HostMemory::Pageable(bytes.clone())),
+            HostMemory::Pageable(_) => Self::from(self.to_vec()),
         }
     }
 }

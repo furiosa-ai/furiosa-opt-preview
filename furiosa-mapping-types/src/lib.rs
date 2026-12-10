@@ -37,23 +37,50 @@ pub struct Ident(&'static str);
 
 #[expect(missing_docs)]
 impl Ident {
-    /// Creates a new identifier.
+    /// Creates an identifier and panics if its name is invalid.
     ///
-    /// The identifier must start with an ASCII letter and contain only ASCII
-    /// alphanumeric characters or underscores.
+    /// See [`Self::validate`] for the accepted names.
     pub const fn new(s: &'static str) -> Self {
-        let b = s.as_bytes();
-        assert!(!b.is_empty(), "Ident must not be empty");
-        assert!(b[0].is_ascii_alphabetic(), "Ident must start with an ASCII letter");
-        let mut i = 1;
-        while i < b.len() {
-            assert!(
-                b[i].is_ascii_alphanumeric() || b[i] == b'_',
-                "Ident must contain only ASCII alphanumeric or underscore characters"
-            );
-            i += 1;
+        if let Err(message) = Self::validate(s) {
+            panic!("{}", message);
         }
         Self(s)
+    }
+
+    /// Checks whether a name can be used as an axis identifier.
+    ///
+    /// The name must start with an ASCII alphabet. The remaining characters can
+    /// be ASCII alphabets, digits, or underscores.
+    pub const fn validate(name: &str) -> Result<(), &'static str> {
+        if name.is_empty() {
+            return Err("Ident must not be empty");
+        }
+        let prefix_len = Self::prefix_len(name);
+        if prefix_len == 0 {
+            return Err("Ident must start with an ASCII alphabet");
+        }
+        if prefix_len != name.len() {
+            return Err("Ident must contain only ASCII alphanumeric or underscore characters");
+        }
+        Ok(())
+    }
+
+    /// Returns the leading axis identifier and the remaining input.
+    pub fn split_prefix(input: &str) -> Option<(&str, &str)> {
+        let (name, rest) = input.split_at(Self::prefix_len(input));
+        (!name.is_empty()).then_some((name, rest))
+    }
+
+    const fn prefix_len(input: &str) -> usize {
+        let bytes = input.as_bytes();
+        if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+            return 0;
+        }
+        let mut i = 1;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        i
     }
 
     /// Returns the string representation.
@@ -138,6 +165,18 @@ impl<'a> TryFrom<&'a str> for Ident {
 #[cfg(test)]
 mod ident_tests {
     use super::Ident;
+
+    #[test]
+    fn unittest_validate_axis_identifiers() {
+        const AXIS: Ident = Ident::new("H_INNER");
+        assert_eq!(Ident::validate(AXIS.as_str()), Ok(()));
+        assert_eq!(Ident::validate("m2"), Ok(()));
+        assert_eq!(Ident::split_prefix("H_INNER / 4"), Some(("H_INNER", " / 4")));
+        assert_eq!(Ident::split_prefix("_H / 4"), None);
+        for name in ["", "_H", "2H", "H.i", "H한"] {
+            assert!(Ident::validate(name).is_err(), "accepted {name:?}");
+        }
+    }
 
     #[test]
     fn lowercase_identifier_is_preserved() {

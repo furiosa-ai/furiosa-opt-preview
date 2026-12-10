@@ -129,13 +129,13 @@ fn commit_cast_relu_example<'l, const T: Tu>(
 ## Generate Mode
 
 Generate Mode fills a DM region with a constant through `DmTensorViewMut::memset(value, &mut device.sub)`.
-The fill runs in the sub context and takes a value of the tensor's element type, such as `0` for `i32` or `const { bf16::from_f32(1.0) }` for `bf16`.
+The fill runs in the sub context and takes a value of the tensor's element type, such as `0` for `i32` or `bf16::from_f32(1.0)` for `bf16`.
 
 It does not fetch from DM and does not consume any upstream Tensor Unit stream.
 The constant `value` and the destination are the only inputs; the rest of the Tensor Unit pipeline is bypassed.
 
-Device compilation requires a compile-time constant value and a whole-region view from `view_mut()`.
-Non-constant values and tiled sub-view fills are rejected at translation.
-Supported element types are `i8`, `i16`, `i32`, `f32`, `bf16`, `f8e4m3`, and `i4`; sub-byte regions must be byte-aligned.
-`f4e2m1` fills are not yet supported by device compilation.
+Device compilation requires a value that folds to a constant during translation and a whole-region view from `view_mut()`.
+Runtime values and tiled sub-view fills are rejected at translation.
+Supported element types are `i8`, `i16`, `i32`, `f32`, `bf16`, `f8e4m3`, `f8e5m2`, `i4`, and `f4e2m1`.
+Sub-byte regions must be byte-aligned.
 

@@ -258,8 +258,7 @@ fn test_resize() {
 ### Tiling
 
 Tiling is implemented through indexed views: `tile` validates a mapping split, then creates a metadata view without copying data.
-The generic view API is `TensorView::tile<I, E2, LEN>(start)`.
-`I` is the mapping used to locate the tile, `E2` is the requested view mapping, `LEN` is the number of `I` cells in the tile, and `start` is the logical starting coordinate along `I`.
+In the example below, `HbmTensorView::tile::<I, LEN, E2>(start)` selects `LEN` cells along the index mapping `I`, starting at logical coordinate `start`, and returns a view with mapping `E2`.
 
 ```rust
 # extern crate furiosa_opt_std;
@@ -279,7 +278,7 @@ The `B = 2 # 512` mapping gives the view two live `B` positions inside a 512-cel
 They are starts, not a separate tile-number API.
 
 Read views fill cells outside the tile with `PaddingKind::Top`; mutable views require `PaddingKind::Bottom` there so writes cannot escape the tile.
-HBM and DM expose tier-specific tile wrappers, while TRF and DPE use the generic view.
+HBM and DM expose tier-specific tile wrappers, such as `chip_tile` and `cluster_tile`.
 VRF has dedicated whole-tensor views without tiling; `HostTensor` has no view/tile API.
 
 ### Stride and Modulo

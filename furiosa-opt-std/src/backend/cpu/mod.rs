@@ -161,7 +161,7 @@ impl Runtime for Cpu {
     }
 }
 
-/// Host bytes become CPU storage without a copy, and CPU storage hands its bytes back the same way.
+/// Host bytes become CPU storage by a copy, and CPU storage hands its bytes back without one.
 impl<D: Scalar> From<HostBuffer> for BufStorage<D, Bytes> {
     fn from(buffer: HostBuffer) -> Self {
         BufStorage::from_inner(Vec::<u8>::from(buffer).into())
@@ -345,7 +345,7 @@ impl internal::Backend for Cpu {
         HostBufferSliceMut::from(&mut **storage.inner_mut())
     }
 
-    /// Host memory moves without a copy unless it is page-locked, whose bytes are copied out.
+    /// CPU storage already holds a copy of its host bytes in ordinary memory, so it stays as it is.
     fn pin<D: MaterializableScalar>(storage: Self::Storage<D>) -> Result<Self::Storage<D>, Error> {
         Ok(storage)
     }

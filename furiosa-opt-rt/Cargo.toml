@@ -1,6 +1,6 @@
 [package]
 name = "furiosa-opt-rt"
-version = "0.10.0+g44133c80"
+version = "0.10.0+g275bb2c8"
 edition = "2024"
 license = "Apache-2.0"
 description = "Host runtime for executing Furiosa Opt device functions on Furiosa NPUs."

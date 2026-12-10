@@ -144,6 +144,56 @@ fn host_tensors_keep_their_buffers_bytes() -> Result<(), Error> {
     Ok(())
 }
 
+/// A host buffer takes ownership of a caller-allocated byte owner without copying, and drops it
+/// when the buffer drops.
+#[test]
+fn host_buffers_own_caller_allocated_owners() -> Result<(), Error> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SliceOwner {
+        bytes: Vec<u8>,
+        len: usize,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl AsRef<[u8]> for SliceOwner {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes[..self.len]
+        }
+    }
+
+    impl AsMut<[u8]> for SliceOwner {
+        fn as_mut(&mut self) -> &mut [u8] {
+            &mut self.bytes[..self.len]
+        }
+    }
+
+    impl Drop for SliceOwner {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    let bytes = (0..80).collect::<Vec<u8>>();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let host = HostBuffer::from_owner(SliceOwner {
+        bytes: bytes.clone(),
+        len: 64,
+        dropped: Arc::clone(&dropped),
+    });
+    assert!(!host.is_pinned());
+    assert!(!dropped.load(Ordering::Acquire));
+    let tensor = HostTensor::<i32, m![A], Npu>::try_from(host)?;
+    assert!(!dropped.load(Ordering::Acquire));
+    let buffer = tensor.into_buffer();
+    assert_eq!(&*buffer, &bytes[..64]);
+    assert!(!dropped.load(Ordering::Acquire));
+    drop(buffer);
+    assert!(dropped.load(Ordering::Acquire));
+    Ok(())
+}
+
 /// A batch writes every destination's selected chips and leaves all other bytes unchanged.
 #[tokio::test]
 async fn batches_preserve_unselected_bytes() -> Result<(), Error> {

@@ -130,6 +130,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `if let` it: the variant is known at compile time, so the match selects its arm. A runtime branch
   or loop may change an enum's fields but not its variant. An enum device-function parameter, a
   negative discriminant and a `match` arm on a negative `isize` are refused with an error.
+- `HostBuffer::from_owner(owner)` wraps ordinary memory the caller allocated (such as a HugeTLB or
+  file mapping) without a copy so a `HostTensor` can own it directly; `owner` implements
+  `AsRef<[u8]> + AsMut<[u8]> + Send + Sync + 'static`. Redundant `HostBuffer::from_vec` is removed
+  in favor of `HostBuffer::from(Vec<u8>)`.
 
 ## [v0.10.0]
 

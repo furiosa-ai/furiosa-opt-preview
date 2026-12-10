@@ -561,17 +561,15 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     /// `0x3f80` bit pattern), lowering to one on-device fill command. Panics unless the view is at
     /// offset 0.
     ///
-    /// `value` must be compile-time constant so it const-folds to the fill's element bits: a plain
-    /// literal folds directly, a computed value needs a `const` block, e.g.
-    /// `memset(const { bf16::from_f32(1.0) }, ..)`. A non-constant `value` is rejected at translation.
+    /// `value` must fold to a constant during translation, which becomes the fill's element bits: a
+    /// literal, or a scalar constructor such as `bf16::from_f32(1.0)`. A runtime `value` is rejected
+    /// at translation.
     ///
     /// Only a whole-region fill (a bare `view_mut()`) is supported today; a sub-view fill
     /// (`view_mut().tile(..).memset(..)`) is rejected at translation, pending a ranged fill. Supports
-    /// every [`Scalar`] this branch translates to vISA: the byte+
-    /// RNGD scalars (`i8`, `i16`, `i32`, `f32`, `bf16`, `f8e4m3`) and sub-byte `i4` (fill materialized
-    /// from the low `D::BITS`; a sub-byte region must be byte-aligned or it is rejected). `f4e2m1` is a
-    /// follow-up: a valid DSL `Scalar`, but its vISA support lands with the separate
-    /// fetch/table-lookup work, so a `memset(f4e2m1_value)` is rejected rather than mis-lowered.
+    /// the byte-aligned scalars (`i8`, `i16`, `i32`, `f32`, `bf16`, `f8e4m3`, `f8e5m2`) and the sub-byte
+    /// `i4` and `f4e2m1`, whose fill is materialized from the low `D::BITS` code; a sub-byte region
+    /// must be byte-aligned or it is rejected.
     #[primitive(DmTensorViewMut::memset)]
     pub fn memset(&mut self, value: D, _sub: &mut TuContext<{ Tu::Sub }>) {
         self.inner.assert_at_origin();

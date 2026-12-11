@@ -83,6 +83,7 @@ impl Driver {
                         chips: members.len() as u8,
                         cluster: index as u8,
                     })),
+                    Some(ConfigureOption::Fusion((pes.len() / clusters) as u8)),
                     Some(ConfigureOption::LogLevel(log_level)),
                     Some(ConfigureOption::LaunchTimeout(
                         u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX),

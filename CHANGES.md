@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   into `out.view_mut().tile::<..>(i)`, reaches `out`, which the kernel returned unchanged. A write
   into a mutable parameter inside a runtime `if` arm, through `out.view_mut()` or into `out` itself,
   is no longer refused with "writable parameter .. holds no output slot".
+- A table-lookup fetch whose contiguous elements a slice pass one sequencer iterator's count
+  compiles, as DeepSeek-V4's pair decodes a record's f4e2m1 gate and up codes. The count, applied
+  in elements before the tail counted fetch-size reads, kept contiguous axes from merging and could
+  leave a tail that was not a whole number of reads, refused with "failed to stride_exact". The axes
+  now merge whole and split back within the count once the tail counts reads.
 
 ### Changed
 

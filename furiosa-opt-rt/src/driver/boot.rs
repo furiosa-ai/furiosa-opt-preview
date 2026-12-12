@@ -113,6 +113,7 @@ impl Driver {
             // Counted from the device's share of DRAM.
             shared_end.saturating_sub(window as usize)
         };
+        let share = drams.iter().map(|dram| dram.share).min().unwrap_or(free.len());
         let mailboxes = Arc::new(Mutex::new(mailboxes));
         let dma = DmaQueue::open(members.iter().copied(), Arc::clone(&mailboxes), worker)?;
         Ok(Self {
@@ -123,6 +124,7 @@ impl Driver {
             topology: (members.len() as u8, pes.len() as u8).into(),
             chips,
             allocatable: Ranges::new(free, end),
+            share,
             patience,
         })
     }

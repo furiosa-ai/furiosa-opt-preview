@@ -263,6 +263,7 @@ mod test {
             dma: queue,
             mailboxes,
             allocatable: crate::buffer::Ranges::new(0..DRAM, DRAM),
+            share: DRAM,
             patience: furiosa_opt_ipc::DRIVER_DEADLINE,
         }
     }

@@ -15,6 +15,8 @@ pub(crate) struct Dram {
     /// The offsets of the window the allocator may hand out: the share below the staged image and
     /// the firmware's DMA descriptors.
     pub(crate) free: Range<usize>,
+    /// Total bytes of DRAM the device's PEs own on this chip, firmware and descriptors included.
+    pub(crate) share: usize,
     /// Whether the chip's first boot wrote the firmware image at `offset`.
     pub(crate) staged: bool,
 }
@@ -48,6 +50,7 @@ impl Dram {
             chip,
             offset,
             free: share.start..offset - rngd::PDMA_DESCRIPTORS,
+            share: share.len(),
             staged: false,
         })
     }

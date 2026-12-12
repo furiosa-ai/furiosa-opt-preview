@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::arch::rngd::{DOORBELLS, MAX_CHIPS};
 
 pub(crate) mod map;
+pub(crate) mod usage;
 pub(crate) mod window;
 
 /// Where every chip's device nodes are.
@@ -30,6 +31,51 @@ pub(crate) const URING_CMD_SCATTER_READ: u32 = 0;
 pub(crate) const URING_CMD_SCATTER_WRITE: u32 = 1;
 pub(crate) const URING_CMD_DMABUF_READ: u32 = 3;
 pub(crate) const URING_CMD_DMABUF_WRITE: u32 = 4;
+
+// TODO: generate `Usage` (`struct hbm_alloc_status`), `ALLOC_STATUS_*`, and
+// `NPU_PE_MMAP_REGION_ALLOC_STATUS` with bindgen from the driver's `npu_mgmt_uapi.h` once the
+// header is cleared for public release.
+/// Offset of the [`Usage`] page in a cluster node's mmap (`NPU_PE_MMAP_REGION_ALLOC_STATUS`).
+const ALLOC_STATUS_REGION: i64 = 0;
+/// What the driver checks in a [`Usage`] page before it trusts it (`ALLOC_STATUS_MAGIC`).
+const ALLOC_STATUS_MAGIC: u64 = 0xA110_CA705;
+/// The [`Usage`] layout this runtime writes (`ALLOC_STATUS_VERSION`).
+const ALLOC_STATUS_VERSION: u32 = 1;
+
+/// The device memory a process holds, as a cluster's [`ALLOC_STATUS_REGION`] page shows it to
+/// `furiosa-smi`: `struct hbm_alloc_status` in the driver's `npu_mgmt_uapi.h`. The driver reads it
+/// under a seqlock, so `seq` is odd while its writer changes the rest.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Usage {
+    pub(crate) seq: u64,
+    pub(crate) magic: u64,
+    pub(crate) version: u32,
+    pub(crate) reserved: u32,
+    pub(crate) dram_capacity: u64,
+    pub(crate) dram_usage: u64,
+    pub(crate) dram_available: u64,
+    pub(crate) shared_capacity: u64,
+    pub(crate) shared_usage: u64,
+    pub(crate) shared_available: u64,
+    pub(crate) sram_capacity: u32,
+    pub(crate) sram_usage: u32,
+    pub(crate) sram_available: u32,
+    pub(crate) inst_capacity: u32,
+    pub(crate) inst_usage: u32,
+    pub(crate) inst_available: u32,
+}
+
+const _: () = {
+    assert!(size_of::<Usage>() == 96);
+    assert!(std::mem::offset_of!(Usage, seq) == 0);
+    assert!(std::mem::offset_of!(Usage, magic) == 8);
+    assert!(std::mem::offset_of!(Usage, version) == 16);
+    assert!(std::mem::offset_of!(Usage, dram_capacity) == 24);
+    assert!(std::mem::offset_of!(Usage, shared_capacity) == 48);
+    assert!(std::mem::offset_of!(Usage, sram_capacity) == 72);
+    assert!(std::mem::offset_of!(Usage, inst_capacity) == 84);
+};
 
 /// The signed bootloader to verify and start on the PEs in `pe_ids` once their node opens.
 #[repr(C, packed)]

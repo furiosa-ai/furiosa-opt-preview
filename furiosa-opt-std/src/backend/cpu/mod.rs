@@ -10,7 +10,7 @@ use crate::backend::indirect::IndexUnit;
 use crate::backend::{Runtime, internal};
 use crate::cast::{ContractionAccumulator, ContractionCast};
 use crate::runtime::{
-    Access, DeviceOutput, DeviceSend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice,
+    Access, DeviceOutput, DeviceSend, DramBufferSlice, DramBufferSliceMut, HostBuffer, HostBufferSlice,
     HostBufferSliceMut, Launched, Placement, Submitted, Topology, Usage, launch_memory,
 };
 
@@ -85,7 +85,7 @@ impl Runtime for Cpu {
 
     async fn write<'a>(
         device: &Host,
-        pairs: Vec<(HostBufferSlice<'a>, HbmBufferSliceMut<'a, Self>)>,
+        pairs: Vec<(HostBufferSlice<'a>, DramBufferSliceMut<'a, Self>)>,
     ) -> Result<(), Error> {
         for (_, to) in &pairs {
             to.buffer.check_device(&device.allocator)?;
@@ -98,7 +98,7 @@ impl Runtime for Cpu {
 
     async fn read<'a>(
         device: &Host,
-        pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
+        pairs: Vec<(DramBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
     ) -> Result<(), Error> {
         for (from, _) in &pairs {
             from.buffer.check_device(&device.allocator)?;

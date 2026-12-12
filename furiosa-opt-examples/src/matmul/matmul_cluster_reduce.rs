@@ -13,9 +13,9 @@ type Cluster = m![B]; // Cluster dimension = 2
 #[device(chip = 1)]
 pub fn matmul_cluster_reduce(
     device: &mut Device,
-    lhs: &HbmTensor<i8, Chip, m![B, A]>,
-    rhs: &HbmTensor<i8, Chip, m![B, C]>,
-) -> HbmTensor<i8, Chip, m![A, C]> {
+    lhs: &DramTensor<i8, Chip, m![B, A]>,
+    rhs: &DramTensor<i8, Chip, m![B, C]>,
+) -> DramTensor<i8, Chip, m![A, C]> {
     // Keeping A contiguous lets DMA select each B matrix shard in 8-byte runs.
     let lhs = lhs.to_dm::<Cluster, m![A / 8], m![A % 8]>(&mut device.tdma);
 
@@ -63,8 +63,8 @@ pub fn matmul_cluster_reduce(
     // Now reduce over the Cluster dimension using ReduceScatter pattern
     let reduced = reduce_over_cluster(device, &mul_result);
 
-    // Write back to HBM
-    reduced.to_hbm(&mut device.tdma)
+    // Write back to DRAM
+    reduced.to_dram(&mut device.tdma)
 }
 
 /// Reduce over cluster axis using ReduceScatter pattern.

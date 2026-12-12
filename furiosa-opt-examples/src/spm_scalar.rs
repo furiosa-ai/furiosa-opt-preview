@@ -4,9 +4,9 @@ axes![C = 2, P = 4, E = 16, LengthClusters = 2, LengthPes = 4];
 type Chip = m![1];
 type Cluster = m![2];
 type Pe0 = m![1 # 4];
-pub type Vector = HbmTensor<i32, Chip, m![E]>;
-pub type Distributed = HbmTensor<i32, Chip, m![P, E]>;
-pub type Clustered = HbmTensor<i32, Chip, m![C, P, E]>;
+pub type Vector = DramTensor<i32, Chip, m![E]>;
+pub type Distributed = DramTensor<i32, Chip, m![P, E]>;
+pub type Clustered = DramTensor<i32, Chip, m![C, P, E]>;
 
 /// Exercises scalar operators and index widths.
 #[device(chip = 1)]
@@ -20,13 +20,13 @@ pub fn scalar_binary_operators(device: &mut Device, input: &LocalLengths) -> Loc
         values.set(2i32, a + b);
         values.set(3u32, (a * b) as i64 as i32);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
 pub fn dma_clustered(device: &mut Device, input: &Clustered) -> Clustered {
     let values: SpmTensor<i32, Chip, m![C], m![P], m![E]> = input.to_spm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -34,11 +34,11 @@ pub fn dma_clustered_redistribute(device: &mut Device, input: &Clustered) -> Clu
     let values: SpmTensor<i32, Chip, m![C], m![P], m![E]> = input.to_spm(&mut device.tdma);
     let values: SpmTensor<i32, Chip, m![C], Pe0, m![P, E]> = values.to_spm(&mut device.tdma);
     let values: SpmTensor<i32, Chip, m![C], m![P], m![E]> = values.to_spm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
-pub fn initialize(device: &mut Device, scale: &HbmScalar<i32>) -> Vector {
+pub fn initialize(device: &mut Device, scale: &DramScalar<i32>) -> Vector {
     let scale = scale.to_spm(&mut device.tdma);
     let mut values = SpmTensor::<i32, Chip, Cluster, Pe0, m![E]>::zero();
     device.per_cluster(&mut values, |_, mut values| {
@@ -46,7 +46,7 @@ pub fn initialize(device: &mut Device, scale: &HbmScalar<i32>) -> Vector {
             values.set(i, scale + i as i32);
         }
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Subtracts a replicated element read through `SpmScalar::uniform_value`.
@@ -60,11 +60,11 @@ pub fn uniform_scalar_operand(device: &mut Device, input: &Vector) -> Vector {
             result.set(i, values.get(i) - base);
         }
     });
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
-pub fn update(device: &mut Device, input: &Vector, scale: &HbmScalar<i32>) -> Vector {
+pub fn update(device: &mut Device, input: &Vector, scale: &DramScalar<i32>) -> Vector {
     let scale = scale.to_spm(&mut device.tdma);
     let mut values: SpmTensor<i32, Chip, Cluster, Pe0, m![E]> = input.to_spm(&mut device.tdma);
     device.per_cluster(&mut values, |_, mut values| {
@@ -72,19 +72,19 @@ pub fn update(device: &mut Device, input: &Vector, scale: &HbmScalar<i32>) -> Ve
             values.set(i, values.get(i) + scale);
         }
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
 pub fn dma_distributed(device: &mut Device, input: &Distributed) -> Distributed {
     let values: SpmTensor<i32, Chip, Cluster, m![P], m![E]> = input.to_spm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
 pub fn dma_replicated(device: &mut Device, input: &Vector) -> Vector {
     let values: SpmTensor<i32, Chip, Cluster, m![4], m![E]> = input.to_spm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -92,7 +92,7 @@ pub fn dma_dm(device: &mut Device, input: &Distributed) -> Distributed {
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = input.to_dm(&mut device.tdma);
     let spm: SpmTensor<i32, Chip, m![1 # 2], m![P], m![E]> = dm.to_spm(&mut device.tdma);
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = spm.to_dm(&mut device.tdma);
-    dm.to_hbm(&mut device.tdma)
+    dm.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -100,11 +100,11 @@ pub fn dma_redistribute(device: &mut Device, input: &Distributed) -> Distributed
     let spm: SpmTensor<i32, Chip, Cluster, m![P], m![E]> = input.to_spm(&mut device.tdma);
     let spm: SpmTensor<i32, Chip, Cluster, Pe0, m![P, E]> = spm.to_spm(&mut device.tdma);
     let spm: SpmTensor<i32, Chip, Cluster, m![P], m![E]> = spm.to_spm(&mut device.tdma);
-    spm.to_hbm(&mut device.tdma)
+    spm.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
-pub fn scalar_to_distributed(device: &mut Device, scale: &HbmScalar<i32>) -> Distributed {
+pub fn scalar_to_distributed(device: &mut Device, scale: &DramScalar<i32>) -> Distributed {
     let scale = scale.to_spm(&mut device.tdma);
     let mut values = SpmTensor::<i32, Chip, Cluster, Pe0, m![P, E]>::zero();
     device.per_cluster(&mut values, |_, mut values| {
@@ -113,7 +113,7 @@ pub fn scalar_to_distributed(device: &mut Device, scale: &HbmScalar<i32>) -> Dis
         }
     });
     let values: SpmTensor<i32, Chip, Cluster, m![P], m![E]> = values.to_spm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -125,7 +125,7 @@ pub fn distributed_to_scalar(device: &mut Device, input: &Distributed) -> Distri
             values.set(i, values.get(i) + 7);
         }
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -137,7 +137,7 @@ pub fn scalar_to_replicated(device: &mut Device, input: &Vector) -> Vector {
         }
     });
     let values: SpmTensor<i32, Chip, Cluster, m![4], m![E]> = values.to_spm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -149,11 +149,11 @@ pub fn replicated_to_scalar(device: &mut Device, input: &Vector) -> Vector {
             values.set(i, values.get(i) + 31);
         }
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
-pub fn clustered_scalar_update(device: &mut Device, input: &Clustered, scale: &HbmScalar<i32>) -> Clustered {
+pub fn clustered_scalar_update(device: &mut Device, input: &Clustered, scale: &DramScalar<i32>) -> Clustered {
     let scale = scale.to_spm(&mut device.tdma);
     let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P, E]> = input.to_spm(&mut device.tdma);
     device.per_cluster(&mut values, |_, mut values| {
@@ -161,10 +161,10 @@ pub fn clustered_scalar_update(device: &mut Device, input: &Clustered, scale: &H
             values.set(i, values.get(i) * 3 + scale);
         }
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
-pub type LocalLengths = HbmTensor<i32, Chip, m![C, P]>;
+pub type LocalLengths = DramTensor<i32, Chip, m![C, P]>;
 
 #[device(chip = 1)]
 pub fn clustered_varying_index(device: &mut Device, lengths: &LocalLengths) -> LocalLengths {
@@ -174,7 +174,7 @@ pub fn clustered_varying_index(device: &mut Device, lengths: &LocalLengths) -> L
         let old = values.get(index);
         values.set(index, old + 700);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Uses a 64-bit index for scalar SPM accesses.
@@ -182,7 +182,7 @@ pub fn clustered_varying_index(device: &mut Device, lengths: &LocalLengths) -> L
 pub fn subtract_into_new_spm(
     device: &mut Device,
     input: &LocalLengths,
-    offset: &HbmScalar<i32>,
+    offset: &DramScalar<i32>,
 ) -> (LocalLengths, LocalLengths) {
     let offset = offset.to_spm(&mut device.tdma);
     let source: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
@@ -192,7 +192,7 @@ pub fn subtract_into_new_spm(
             result.set(i, source.get(i) - offset);
         }
     });
-    (source.to_hbm(&mut device.tdma), result.to_hbm(&mut device.tdma))
+    (source.to_dram(&mut device.tdma), result.to_dram(&mut device.tdma))
 }
 
 #[device(chip = 1)]
@@ -205,7 +205,7 @@ pub fn reshape_pe0_update(device: &mut Device, input: &Clustered) -> Clustered {
         }
     });
     let values = unsafe { values.reshape::<Chip, m![C], m![P], m![E]>() };
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
@@ -223,7 +223,7 @@ pub fn dma_core_reduce_pes(device: &mut Device, input: &Clustered) -> Clustered 
     });
     let replicated: SpmTensor<i32, Chip, m![C], m![4], m![E]> = local.to_spm(&mut device.tdma);
     let distributed = unsafe { replicated.reshape::<Chip, m![C], m![P], m![E]>() };
-    distributed.to_hbm(&mut device.tdma)
+    distributed.to_dram(&mut device.tdma)
 }
 
 /// Applies the bias stored in slot 0 of each cluster.
@@ -235,13 +235,13 @@ pub fn varying_scalar_operand(device: &mut Device, lengths: &LocalLengths) -> Lo
         values.set(1u32, values.get(1u32) + bias);
         values.set(2u32, values.get(2u32) - bias);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
-/// Reads an HBM region into a fresh HBM tensor.
+/// Reads a DRAM region into a fresh DRAM tensor.
 #[device(chip = 1)]
-pub fn dma_hbm_view_to_hbm(device: &mut Device, input: &Distributed) -> Distributed {
-    input.view().to_hbm(&mut device.tdma)
+pub fn dma_dram_view_to_dram(device: &mut Device, input: &Distributed) -> Distributed {
+    input.view().to_dram(&mut device.tdma)
 }
 
 /// Reads a scratchpad region into a fresh DM tensor.
@@ -249,7 +249,7 @@ pub fn dma_hbm_view_to_hbm(device: &mut Device, input: &Distributed) -> Distribu
 pub fn dma_spm_view_to_dm(device: &mut Device, input: &Distributed) -> Distributed {
     let spm: SpmTensor<i32, Chip, m![1 # 2], m![P], m![E]> = input.to_spm(&mut device.tdma);
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = spm.view().to_dm(&mut device.tdma);
-    dm.to_hbm(&mut device.tdma)
+    dm.to_dram(&mut device.tdma)
 }
 
 /// Writes a scratchpad region into an existing DM region.
@@ -258,14 +258,14 @@ pub fn dma_spm_view_to_dm_view(device: &mut Device, input: &Distributed) -> Dist
     let spm: SpmTensor<i32, Chip, m![1 # 2], m![P], m![E]> = input.to_spm(&mut device.tdma);
     let mut dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = DmTensor::new();
     spm.view().to_dm_view(&mut device.tdma, dm.view_mut());
-    dm.to_hbm(&mut device.tdma)
+    dm.to_dram(&mut device.tdma)
 }
 
-/// Reads a DM region into a fresh HBM tensor.
+/// Reads a DM region into a fresh DRAM tensor.
 #[device(chip = 1)]
-pub fn dma_dm_view_to_hbm(device: &mut Device, input: &Distributed) -> Distributed {
+pub fn dma_dm_view_to_dram(device: &mut Device, input: &Distributed) -> Distributed {
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = input.to_dm(&mut device.tdma);
-    dm.view().to_hbm(&mut device.tdma)
+    dm.view().to_dram(&mut device.tdma)
 }
 
 /// Reads a DM region into a fresh DM tensor.
@@ -273,7 +273,7 @@ pub fn dma_dm_view_to_hbm(device: &mut Device, input: &Distributed) -> Distribut
 pub fn dma_dm_view_to_dm(device: &mut Device, input: &Distributed) -> Distributed {
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = input.to_dm(&mut device.tdma);
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = dm.view().to_dm(&mut device.tdma);
-    dm.to_hbm(&mut device.tdma)
+    dm.to_dram(&mut device.tdma)
 }
 
 /// Writes a DM region into an existing scratchpad region.
@@ -282,12 +282,12 @@ pub fn dma_dm_view_to_spm_view(device: &mut Device, input: &Distributed) -> Dist
     let dm: DmTensor<i32, Chip, m![1 # 2], m![P, 64], m![E]> = input.to_dm(&mut device.tdma);
     let mut spm: SpmTensor<i32, Chip, m![1 # 2], m![P], m![E]> = input.to_spm(&mut device.tdma);
     dm.view().to_spm_view(&mut device.tdma, spm.view_mut());
-    spm.to_hbm(&mut device.tdma)
+    spm.to_dram(&mut device.tdma)
 }
 
 /// Uses a host scalar to select the same write branch in every cluster.
 #[device(chip = 1)]
-pub fn uniform_scalar_branch(device: &mut Device, input: &LocalLengths, condition: &HbmScalar<bool>) -> LocalLengths {
+pub fn uniform_scalar_branch(device: &mut Device, input: &LocalLengths, condition: &DramScalar<bool>) -> LocalLengths {
     let condition = condition.to_spm(&mut device.tdma);
     let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
     device.per_cluster(&mut values, |_, mut values| {
@@ -297,12 +297,12 @@ pub fn uniform_scalar_branch(device: &mut Device, input: &LocalLengths, conditio
             values.set(2u32, values.get(2u32) + 200);
         }
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Passes a host scalar to each cluster as an `SpmScalar` built by `SpmScalar::uniform`.
 #[device(chip = 1)]
-pub fn uniform_scalar_seed(device: &mut Device, input: &LocalLengths, scale: &HbmScalar<i32>) -> LocalLengths {
+pub fn uniform_scalar_seed(device: &mut Device, input: &LocalLengths, scale: &DramScalar<i32>) -> LocalLengths {
     let scale = scale.to_spm(&mut device.tdma);
     let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
     let seed = SpmScalar::<i32, Chip, m![C]>::uniform(scale);
@@ -311,7 +311,7 @@ pub fn uniform_scalar_seed(device: &mut Device, input: &LocalLengths, scale: &Hb
         values.set(1u32, values.get(1u32) + seed);
         values.set(2u32, values.get(2u32) + bias);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Sums two slots in each cluster, returns the sum as an `SpmScalar`, and writes it in a second body.
@@ -323,7 +323,7 @@ pub fn scalar_result(device: &mut Device, input: &LocalLengths) -> LocalLengths 
     device.per_cluster((&total, &mut values), |_, (total, mut values)| {
         values.set(3u32, total);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Seeds a scalar from a host value and returns each cluster's updated total.
@@ -337,7 +337,7 @@ pub fn uniform_accumulator(device: &mut Device, input: &LocalLengths) -> LocalLe
     device.per_cluster((&total, &mut values), |_, (total, mut values)| {
         values.set(3u32, total);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Returns two scalars from one body: each cluster's own slot and a value shared by all clusters.
@@ -350,7 +350,7 @@ pub fn scalar_result_pair(device: &mut Device, input: &LocalLengths) -> LocalLen
     device.per_cluster((&own, &mut values), |_, (own, mut values)| {
         values.set(2u32, own + shared);
     });
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Clamps each length into `0..=capacity` with `max` and `min`, then replicates the window to every PE.
@@ -358,9 +358,9 @@ pub fn scalar_result_pair(device: &mut Device, input: &LocalLengths) -> LocalLen
 pub fn gather_window_lengths(
     device: &mut Device,
     input: &LocalLengths,
-    begin: &HbmScalar<i32>,
-    capacity: &HbmScalar<i32>,
-) -> (LocalLengths, HbmTensor<i32, Chip, m![LengthClusters, LengthPes, C, P]>) {
+    begin: &DramScalar<i32>,
+    capacity: &DramScalar<i32>,
+) -> (LocalLengths, DramTensor<i32, Chip, m![LengthClusters, LengthPes, C, P]>) {
     let begin = begin.to_spm(&mut device.tdma);
     let capacity = capacity.to_spm(&mut device.tdma);
     let source: SpmTensor<i32, Chip, m![2], Pe0, m![C, P]> = input.to_spm(&mut device.tdma);
@@ -372,5 +372,5 @@ pub fn gather_window_lengths(
     });
     let replicated: SpmTensor<i32, Chip, m![2], m![4], m![C, P]> = window.to_spm(&mut device.tdma);
     let replicas = unsafe { replicated.reshape::<Chip, m![LengthClusters], m![LengthPes], m![C, P]>() };
-    (source.to_hbm(&mut device.tdma), replicas.to_hbm(&mut device.tdma))
+    (source.to_dram(&mut device.tdma), replicas.to_dram(&mut device.tdma))
 }

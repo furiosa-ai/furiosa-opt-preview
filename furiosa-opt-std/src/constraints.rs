@@ -180,10 +180,10 @@ pub(crate) fn assert_reshape_dimension_preserved<
     assert_element_preserved::<Element, Element2>();
 }
 
-/// Asserts a HBM `reshape` preserves its whole `Chip` / `Element` partition (it relabels the
-/// mapping, it moves no data). HBM has no `Cluster`/`Slice` axis, so those two are the whole
+/// Asserts a DRAM `reshape` preserves its whole `Chip` / `Element` partition (it relabels the
+/// mapping, it moves no data). DRAM has no `Cluster`/`Slice` axis, so those two are the whole
 /// partition here.
-pub(crate) fn assert_hbm_reshape_dimension_preserved<Chip: M, Chip2: M, Element: M, Element2: M>() {
+pub(crate) fn assert_dram_reshape_dimension_preserved<Chip: M, Chip2: M, Element: M, Element2: M>() {
     assert_chip_preserved::<Chip, Chip2>();
     assert_element_preserved::<Element, Element2>();
 }

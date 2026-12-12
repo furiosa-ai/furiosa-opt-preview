@@ -24,9 +24,9 @@ type Slice = m![1 # 256];
 #[device(chip = 1)]
 pub fn runtime_if_operation_setting(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A]>,
-    pick: &HbmScalar<i32>,
-) -> HbmTensor<i32, Chip, m![A]> {
+    input: &DramTensor<i32, Chip, m![A]>,
+    pick: &DramScalar<i32>,
+) -> DramTensor<i32, Chip, m![A]> {
     let pick = pick.to_spm(&mut device.tdma);
     let operation = if pick > 0 {
         FxpBinaryOp::AddFxp
@@ -47,5 +47,5 @@ pub fn runtime_if_operation_setting(
         .vector_final()
         .commit_trim::<m![A % 8]>()
         .commit();
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }

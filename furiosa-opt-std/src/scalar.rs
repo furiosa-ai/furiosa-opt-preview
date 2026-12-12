@@ -82,7 +82,7 @@ pub trait Scalar: ndarray::LinalgScalar + Debug + Clone + Copy + PartialEq + Num
     }
 
     /// Serializes `vals` into the dense physical DRAM byte image: the exact bytes that would sit
-    /// in HBM / DM for this element stream, sized [`size_in_bytes_from_length`](Self::size_in_bytes_from_length).
+    /// in DRAM / DM for this element stream, sized [`size_in_bytes_from_length`](Self::size_in_bytes_from_length).
     /// Only a dtype that reaches a device has one; a staging type ([`i5`]/[`i9`]) never leaves the
     /// host, where it occupies the wider [`buf_bytes`](Self::buf_bytes).
     ///
@@ -150,8 +150,8 @@ impl VrfScalar for f32 {}
 impl VrfScalar for i32 {}
 impl VrfScalar for i4 {}
 
-/// A value that can be loaded from HBM and used as a device runtime scalar.
-/// `Storage` fixes its physical HBM representation independently of Rust's source type.
+/// A value that can be loaded from DRAM and used as a device runtime scalar.
+/// `Storage` fixes its physical DRAM representation independently of Rust's source type.
 ///
 /// Runtime-only scalar types do not thereby become tensor-unit element types:
 /// ```compile_fail
@@ -160,13 +160,13 @@ impl VrfScalar for i4 {}
 /// tensor_element::<u64>();
 /// ```
 pub trait RuntimeScalar: Copy + Send + Sync + runtime_scalar_sealed::Sealed {
-    /// Fixed-width value written to HBM.
+    /// Fixed-width value written to DRAM.
     type Storage: Scalar;
 
-    /// Converts this value to its HBM representation.
+    /// Converts this value to its DRAM representation.
     fn into_storage(self) -> Self::Storage;
 
-    /// The value an HBM representation holds.
+    /// The value a DRAM representation holds.
     fn from_storage(storage: Self::Storage) -> Self;
 }
 

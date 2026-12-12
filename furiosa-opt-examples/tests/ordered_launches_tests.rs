@@ -12,10 +12,10 @@ async fn test_peer_write_precedes_next_launch_read() -> eyre::Result<()> {
     let _ = peer_write.load(&device)?;
     let _ = local_read.load(&device)?;
     let bytes = Element::SIZE * std::mem::size_of::<i32>();
-    let mut shared = HbmTensor::<i32, m![Chip], m![Element]>::try_from(HbmBuffer::alloc_shared(&device, bytes)?)?;
-    let mut output = HbmTensor::<i32, m![Chip], m![Element % 256, Element / 256]>::try_from(HbmBuffer::alloc_shared(
-        &device, bytes,
-    )?)?;
+    let mut shared = DramTensor::<i32, m![Chip], m![Element]>::try_from(DramBuffer::alloc_shared(&device, bytes)?)?;
+    let mut output = DramTensor::<i32, m![Chip], m![Element % 256, Element / 256]>::try_from(
+        DramBuffer::alloc_shared(&device, bytes)?,
+    )?;
 
     for round in 0..32 {
         let values = (0..Chip::SIZE * Element::SIZE)
@@ -27,7 +27,7 @@ async fn test_peer_write_precedes_next_launch_read() -> eyre::Result<()> {
             .copied()
             .collect::<Vec<_>>();
         let input = HostTensor::<i32, m![Chip, Element]>::from_vec(values)
-            .to_hbm::<m![Chip], m![Element]>(&mut device.pdma)
+            .to_dram::<m![Chip], m![Element]>(&mut device.pdma)
             .await?;
 
         let writing = launch(peer_write, (&mut device, &input))

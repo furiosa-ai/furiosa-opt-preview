@@ -139,8 +139,8 @@ type Slice = m![1 # 256];
 #[device(chip = 1)]
 pub fn ve_elementwise_fxp_chain(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A]>,
-) -> HbmTensor<i32, Chip, m![A]> {
+    input: &DramTensor<i32, Chip, m![A]>,
+) -> DramTensor<i32, Chip, m![A]> {
     let input_dm = input.to_dm::<Cluster, m![A / 2], m![A % 2]>(&mut device.tdma);
 
     let result: DmTensor<i32, Chip, Cluster, m![A / 2], m![A % 2]> = device
@@ -158,7 +158,7 @@ pub fn ve_elementwise_fxp_chain(
         .commit_trim::<m![A % 2]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// A VRF operand whose packet lanes are `D` elements apart: the stream's packet is `G`, which the
@@ -170,9 +170,9 @@ pub fn ve_elementwise_fxp_chain(
 #[device(chip = 1)]
 pub fn ve_vrf_strided_packet(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![D, G]>,
-    operand: &HbmTensor<i32, Chip, m![G, D]>,
-) -> HbmTensor<i32, Chip, m![D, G]> {
+    input: &DramTensor<i32, Chip, m![D, G]>,
+    operand: &DramTensor<i32, Chip, m![G, D]>,
+) -> DramTensor<i32, Chip, m![D, G]> {
     let input_dm = input.to_dm::<Cluster, Slice, m![D, G]>(&mut device.tdma);
     let operand_dm = operand.to_dm::<Cluster, Slice, m![G, D]>(&mut device.tdma);
 
@@ -197,7 +197,7 @@ pub fn ve_vrf_strided_packet(
         .commit_trim::<m![G]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// The group axis outermost in the FETCH time, so one interleaved group is the whole 512-element row,
@@ -208,9 +208,9 @@ pub fn ve_vrf_strided_packet(
 #[device(chip = 1)]
 pub fn ve_group_pair_over_cache(
     device: &mut Device,
-    lhs: &HbmTensor<i32, Chip, m![A]>,
-    rhs: &HbmTensor<i32, Chip, m![A]>,
-) -> HbmTensor<i32, Chip, m![A]> {
+    lhs: &DramTensor<i32, Chip, m![A]>,
+    rhs: &DramTensor<i32, Chip, m![A]>,
+) -> DramTensor<i32, Chip, m![A]> {
     let lhs_dm = lhs.to_dm::<Cluster, Slice, m![A]>(&mut device.tdma);
     let rhs_dm = rhs.to_dm::<Cluster, Slice, m![A]>(&mut device.tdma);
 
@@ -227,7 +227,7 @@ pub fn ve_group_pair_over_cache(
         .commit_trim::<m![A % 8]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// Multi-axis VRF layouts that cannot feed a single 8-element access.
@@ -244,9 +244,9 @@ pub mod multi_axis {
     #[device(chip = 1, pe = 1)]
     pub fn way8_axes_reversed(
         device: &mut Device,
-        input: &HbmTensor<i32, Chip, m![S, T, A, B, C]>,
-        bias: &HbmTensor<i32, Chip, m![S, T, C, B, A]>,
-    ) -> HbmTensor<i32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<i32, Chip, m![S, T, A, B, C]>,
+        bias: &DramTensor<i32, Chip, m![S, T, C, B, A]>,
+    ) -> DramTensor<i32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let bias_dm = bias.to_dm::<Cluster, Slice, m![T, C, B, A]>(&mut device.tdma);
 
@@ -268,16 +268,16 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 
     /// Rejects a partial packet broadcast in an 8-element VRF read.
     #[device(chip = 1, pe = 1)]
     pub fn way8_axes_partial_broadcast(
         device: &mut Device,
-        input: &HbmTensor<i32, Chip, m![S, T, A, B, C]>,
-        bias: &HbmTensor<i32, Chip, m![S, T, A, C]>,
-    ) -> HbmTensor<i32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<i32, Chip, m![S, T, A, B, C]>,
+        bias: &DramTensor<i32, Chip, m![S, T, A, C]>,
+    ) -> DramTensor<i32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let bias_dm = bias.to_dm::<Cluster, Slice, m![T, A, C]>(&mut device.tdma);
 
@@ -299,16 +299,16 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 
     /// Rejects packet lanes split into two runs by an intervening `T` axis.
     #[device(chip = 1, pe = 1)]
     pub fn way8_axes_two_runs(
         device: &mut Device,
-        input: &HbmTensor<i32, Chip, m![S, T, A, B, C]>,
-        bias: &HbmTensor<i32, Chip, m![S, A, T, B, C]>,
-    ) -> HbmTensor<i32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<i32, Chip, m![S, T, A, B, C]>,
+        bias: &DramTensor<i32, Chip, m![S, A, T, B, C]>,
+    ) -> DramTensor<i32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let bias_dm = bias.to_dm::<Cluster, Slice, m![A, T, B, C]>(&mut device.tdma);
 
@@ -330,7 +330,7 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 }
 
@@ -344,8 +344,8 @@ pub mod multi_axis {
 #[device(chip = 1)]
 pub fn ve_ternary_stash_over_immediate_budget(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![A]>,
-) -> HbmTensor<f32, Chip, m![A]> {
+    input: &DramTensor<f32, Chip, m![A]>,
+) -> DramTensor<f32, Chip, m![A]> {
     let input_dm = input.to_dm::<Cluster, m![A / 2], m![A % 2]>(&mut device.tdma);
 
     let result: DmTensor<f32, Chip, Cluster, m![A / 2], m![A % 2]> = device
@@ -375,7 +375,7 @@ pub fn ve_ternary_stash_over_immediate_budget(
         .commit_trim::<m![A % 2]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// The [`ve_ternary_stash_over_immediate_budget`] layout with a VRF read in place of the stash, so
@@ -383,9 +383,9 @@ pub fn ve_ternary_stash_over_immediate_budget(
 #[device(chip = 1)]
 pub fn ve_ternary_vrf_over_immediate_budget(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![NP, NA, NT]>,
-    scale: &HbmTensor<f32, Chip, m![NP, NT]>,
-) -> HbmTensor<f32, Chip, m![NP, NA, NT]> {
+    input: &DramTensor<f32, Chip, m![NP, NA, NT]>,
+    scale: &DramTensor<f32, Chip, m![NP, NT]>,
+) -> DramTensor<f32, Chip, m![NP, NA, NT]> {
     let input_dm = input.to_dm::<Cluster, m![NP], m![NA, NT]>(&mut device.tdma);
     let scale_dm = scale.to_dm::<Cluster, m![NP], m![NT]>(&mut device.tdma);
 
@@ -421,5 +421,5 @@ pub fn ve_ternary_vrf_over_immediate_budget(
         .commit_trim::<m![NT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }

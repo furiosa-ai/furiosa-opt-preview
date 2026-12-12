@@ -9,9 +9,9 @@ type Slice = m![Tok % 8 # 256];
 #[device(chip = 1)]
 pub fn rolled(
     device: &mut Device,
-    activation: &HbmTensor<bf16, Chip, m![Tok, Red]>,
-    weight: &HbmTensor<bf16, Chip, m![Group, Out, Red]>,
-) -> HbmTensor<bf16, Chip, m![Tok, Group, Out]> {
+    activation: &DramTensor<bf16, Chip, m![Tok, Red]>,
+    weight: &DramTensor<bf16, Chip, m![Group, Out, Red]>,
+) -> DramTensor<bf16, Chip, m![Tok, Group, Out]> {
     let activation: DmTensor<bf16, Chip, Cluster, Slice, m![Red]> = activation.to_dm(&mut device.tdma);
     let weight: DmTensor<bf16, Chip, Cluster, Slice, m![Group, Out, Red]> = weight.to_dm(&mut device.tdma);
     let mut output: DmTensor<bf16, Chip, Cluster, Slice, m![Group, Out]> = DmTensor::new();
@@ -41,7 +41,7 @@ pub fn rolled(
             .commit_view(output.view_mut().tile::<m![Group], 1, m![1 #{!} 20, Out]>(g));
     }
 
-    let mut result = HbmTensor::<bf16, Chip, m![Tok, Group, Out]>::new();
-    output.view().to_hbm_view(&mut device.tdma, result.view_mut());
+    let mut result = DramTensor::<bf16, Chip, m![Tok, Group, Out]>::new();
+    output.view().to_dram_view(&mut device.tdma, result.view_mut());
     result
 }

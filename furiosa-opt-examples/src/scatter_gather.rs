@@ -42,9 +42,9 @@ type PlacedCluster = m![CL];
 #[device(chip = 1)]
 pub fn scatter_minimal(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![K]>,
-    output: &mut HbmTensor<bf16, Chip, m![C, D]>,
+    data: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![K]>,
+    output: &mut DramTensor<bf16, Chip, m![C, D]>,
 ) {
     let data_dm: DmTensor<bf16, Chip, PaddedCluster, m![K / 2], m![K % 2, D]> = data.to_dm(&mut device.tdma);
 
@@ -55,13 +55,13 @@ pub fn scatter_minimal(
         .from_dm(&mut device.tdma, data_dm);
 }
 
-/// Scatters values at unscaled positions supplied in HBM.
+/// Scatters values at unscaled positions supplied in DRAM.
 #[device(chip = 1)]
 pub fn scatter_spm(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![K]>,
-    output: &mut HbmTensor<bf16, Chip, m![C, D]>,
+    data: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![K]>,
+    output: &mut DramTensor<bf16, Chip, m![C, D]>,
 ) {
     let data_dm: DmTensor<bf16, Chip, PaddedCluster, m![K / 2], m![K % 2, D]> = data.to_dm(&mut device.tdma);
     let index_dm: DmTensor<i32, Chip, PaddedCluster, m![1 # 256], m![K]> = index.to_dm(&mut device.tdma);
@@ -78,9 +78,9 @@ pub fn scatter_spm(
 #[device(chip = 1)]
 pub fn scatter_contiguous_axes(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![K]>,
-    output: &mut HbmTensor<bf16, Chip, m![A, C, D]>,
+    data: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![K]>,
+    output: &mut DramTensor<bf16, Chip, m![A, C, D]>,
 ) {
     let data_dm: DmTensor<bf16, Chip, PaddedCluster, m![K / 2], m![K % 2, D]> = data.to_dm(&mut device.tdma);
 
@@ -91,29 +91,29 @@ pub fn scatter_contiguous_axes(
         .from_dm(&mut device.tdma, data_dm);
 }
 
-/// Gathers `G` indexed rows from `table` into a fresh HBM tensor.
+/// Gathers `G` indexed rows from `table` into a fresh DRAM tensor.
 #[device(chip = 1)]
 pub fn gather_minimal(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
         .by_byte_offsets::<m![G]>(index)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Gathers `first` and `second`'s rows into the two halves of one data-memory tensor.
 #[device(chip = 1)]
 pub fn gather_into_view(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    first: &HbmTensor<i32, Chip, m![G]>,
-    second: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![A, G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    first: &DramTensor<i32, Chip, m![G]>,
+    second: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![A, G, D]> {
     let mut values: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![A, G % 2, D]> = DmTensor::new();
     table
         .gather::<m![K], m![D]>()
@@ -129,7 +129,7 @@ pub fn gather_into_view(
             &mut device.tdma,
             values.view_mut().tile::<m![A], 1, m![A = 1 #{!} 2, G % 2, D]>(1),
         );
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers over an indexed region spelled as two consecutive table axes.
@@ -140,40 +140,40 @@ pub fn gather_into_view(
 #[device(chip = 1)]
 pub fn gather_consecutive_indexed_axes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![A, K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![G, D]> {
+    table: &DramTensor<bf16, Chip, m![A, K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
     let values: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![A, K], m![D]>()
         .by_byte_offsets::<m![G]>(index)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a key that lies between two preserved table axes.
 #[device(chip = 1)]
 pub fn gather_middle_key(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![A, K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![A, G, D]> {
+    table: &DramTensor<bf16, Chip, m![A, K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![A, G, D]> {
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![A, G % 2, D]> = table
         .gather::<m![K], m![A, D]>()
         .by_byte_offsets::<m![G]>(index)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Gathers only the runtime-valid prefix of `G` indices.
 #[device(chip = 1)]
 pub fn sparse_gather_runtime_length(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
@@ -181,25 +181,25 @@ pub fn sparse_gather_runtime_length(
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers from a table placed per chip through one index list every chip shares.
 ///
-/// The index chip mapping is a broadcast, so one list sits in HBM and each chip reads the same
+/// The index chip mapping is a broadcast, so one list sits in DRAM and each chip reads the same
 /// rows out of the table its own chip holds. A list spelled `m![SC]` would take a copy per chip.
 #[device(chip = 2)]
 pub fn gather_broadcast_index(
     device: &mut Device,
-    table: &HbmTensor<bf16, m![SC], m![K, D]>,
-    index: &HbmTensor<i32, m![2], m![G]>,
-) -> HbmTensor<bf16, m![SC], m![G, D]> {
+    table: &DramTensor<bf16, m![SC], m![K, D]>,
+    index: &DramTensor<i32, m![2], m![G]>,
+) -> DramTensor<bf16, m![SC], m![G, D]> {
     let values: DmTensor<bf16, m![SC], PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
         .by_byte_offsets::<m![G]>(index)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a runtime-valid prefix on each of two chips, from that chip's own table and list.
@@ -209,10 +209,10 @@ pub fn gather_broadcast_index(
 #[device(chip = 2)]
 pub fn sparse_gather_two_chips(
     device: &mut Device,
-    table: &HbmTensor<bf16, m![SC], m![K, D]>,
-    index: &HbmTensor<i32, m![SC], m![G]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, m![SC], m![G, D]> {
+    table: &DramTensor<bf16, m![SC], m![K, D]>,
+    index: &DramTensor<i32, m![SC], m![G]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, m![SC], m![G, D]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, m![SC], PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
@@ -220,17 +220,17 @@ pub fn sparse_gather_two_chips(
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a runtime-valid prefix on each of four chips, the widest grid.
 #[device(chip = 4)]
 pub fn sparse_gather_four_chips(
     device: &mut Device,
-    table: &HbmTensor<bf16, m![SF], m![K, D]>,
-    index: &HbmTensor<i32, m![SF], m![G]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, m![SF], m![G, D]> {
+    table: &DramTensor<bf16, m![SF], m![K, D]>,
+    index: &DramTensor<i32, m![SF], m![G]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, m![SF], m![G, D]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, m![SF], PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
@@ -238,17 +238,17 @@ pub fn sparse_gather_four_chips(
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a runtime-valid prefix spanning the consecutive axes `VO` and `VI`.
 #[device(chip = 1)]
 pub fn sparse_gather_consecutive_axes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![VO, VI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![VO, VI, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![VO, VI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![VO, VI, D]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![VO, VI, D]> = table
         .gather::<m![K], m![D]>()
@@ -256,7 +256,7 @@ pub fn sparse_gather_consecutive_axes(
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 // QD keeps the innermost table and output transfer at the same eight-byte width.
@@ -267,245 +267,245 @@ axes![QA = 512];
 #[device(chip = 1)]
 pub fn sparse_gather_outer_factor_in_slices(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QA]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QA, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QA]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QA, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![QA / 2 # 256], m![QA % 2, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QA]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Places the inner factor of one index axis across slices.
 #[device(chip = 1)]
 pub fn sparse_gather_inner_factor_in_slices(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QA]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QA, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QA]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QA, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![QA % 2 # 256], m![QA / 2, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QA]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with both index axes in their declared order in elements.
 #[device(chip = 1)]
 pub fn sparse_gather_index_axes_in_elements(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QO, QI, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with its two index axes reversed in data memory.
 #[device(chip = 1)]
 pub fn sparse_gather_permuted_index_axes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QI, QO, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with one payload axis between its index axes.
 #[device(chip = 1)]
 pub fn sparse_gather_payload_between_index_axes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QP, QI, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QP, QI, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QO, QP, QI, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with the index axes reversed around a payload axis.
 #[device(chip = 1)]
 pub fn sparse_gather_reversed_around_payload(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QI, QP, QO, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QI, QP, QO, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QI, QP, QO, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with the outer index axis placed across slices.
 #[device(chip = 1)]
 pub fn sparse_gather_outer_index_in_slices(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![QO # 256], m![QI, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with the inner index axis placed across slices.
 #[device(chip = 1)]
 pub fn sparse_gather_inner_index_in_slices(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![QI # 256], m![QO, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with one index axis split across slices and elements.
 #[device(chip = 1)]
 pub fn sparse_gather_split_outer_index(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![QO / 2 # 256], m![QO % 2, QI, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with a factorized index axis kept together in elements.
 #[device(chip = 1)]
 pub fn sparse_gather_factorized_index_in_elements(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QO / 2, QO % 2, QI, QP, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with payload placed between two parts of an index axis.
 #[device(chip = 1)]
 pub fn sparse_gather_payload_between_index_parts(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QO / 2, QP, QO % 2, QI, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with two parts of a payload axis around an index axis.
 #[device(chip = 1)]
 pub fn sparse_gather_split_payload_around_index(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QO, QI, QP, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QO, QI, QP, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QO, QP / 2, QI, QP % 2, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a sparse prefix with payload outside both index axes.
 #[device(chip = 1)]
 pub fn sparse_gather_payload_before_index_axes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![QP, QO, QI, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QP, QO, QI, QD]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QP, QO, QI, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers the same split payload without a sparse prefix for comparison.
 #[device(chip = 1)]
 pub fn gather_payload_between_index_axes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, QP, QD]>,
-    index: &HbmTensor<i32, Chip, m![QO, QI]>,
-) -> HbmTensor<bf16, Chip, m![QO, QP, QI, QD]> {
+    table: &DramTensor<bf16, Chip, m![K, QP, QD]>,
+    index: &DramTensor<i32, Chip, m![QO, QI]>,
+) -> DramTensor<bf16, Chip, m![QO, QP, QI, QD]> {
     let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QO, QP, QI, QD]> = table
         .gather::<m![K], m![QP, QD]>()
         .by_byte_offsets::<m![QO, QI]>(index)
         .to_dm(&mut device.tdma);
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers a runtime-valid prefix of 768 indices.
 #[device(chip = 1)]
 pub fn sparse_gather_unaligned_runtime_length(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![U]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![U, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![U]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![U, D]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     // Three positions per slice give the required 256-slice placement.
     let values: DmTensor<bf16, Chip, PaddedCluster, m![U / 3], m![U % 3, D]> = table
@@ -514,17 +514,17 @@ pub fn sparse_gather_unaligned_runtime_length(
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers up to 10,240 indexed rows using a runtime valid length.
 #[device(chip = 1)]
 pub fn sparse_gather_large_runtime_length(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![V]>,
-    valid_length: &HbmScalar<i32>,
-) -> HbmTensor<bf16, Chip, m![V, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![V]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![V, D]> {
     let valid_length = valid_length.to_spm(&mut device.tdma);
     let values: DmTensor<bf16, Chip, PaddedCluster, m![V / 40], m![V % 40, D]> = table
         .gather::<m![K], m![D]>()
@@ -532,47 +532,47 @@ pub fn sparse_gather_large_runtime_length(
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
 /// Gathers 768 indexed rows from a 512-row table.
 #[device(chip = 1)]
 pub fn gather_unaligned(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![U]>,
-) -> HbmTensor<bf16, Chip, m![U, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![U]>,
+) -> DramTensor<bf16, Chip, m![U, D]> {
     // Three rows per slice keep the non-power-of-2 count on 256 slices.
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![U / 3], m![U % 3, D]> = table
         .gather::<m![K], m![D]>()
         .by_byte_offsets::<m![U]>(index)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Gathers a paged KV pool while reusing `NBlocks` in the index and output.
 #[device(chip = 1)]
 pub fn gather_paged_kv(
     device: &mut Device,
-    pool: &HbmTensor<bf16, Chip, m![NBlocks, KvHeads, PBlock, HeadDim]>,
-    block_table: &HbmTensor<i32, Chip, m![NBlocks]>,
-) -> HbmTensor<bf16, Chip, m![NBlocks, KvHeads, PBlock, HeadDim]> {
+    pool: &DramTensor<bf16, Chip, m![NBlocks, KvHeads, PBlock, HeadDim]>,
+    block_table: &DramTensor<i32, Chip, m![NBlocks]>,
+) -> DramTensor<bf16, Chip, m![NBlocks, KvHeads, PBlock, HeadDim]> {
     let gathered: DmTensor<bf16, Chip, PaddedCluster, m![NBlocks, PBlock], m![KvHeads, HeadDim]> = pool
         .gather::<m![NBlocks], m![KvHeads, PBlock, HeadDim]>()
         .by_byte_offsets::<m![NBlocks]>(block_table)
         .to_dm(&mut device.tdma);
 
-    gathered.to_hbm(&mut device.tdma)
+    gathered.to_dram(&mut device.tdma)
 }
 
-/// Gathers rows selected by unscaled indices supplied in HBM.
+/// Gathers rows selected by unscaled indices supplied in DRAM.
 #[device(chip = 1)]
 pub fn gather_aligned_spm(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
     type Slice = m![G / 2];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
 
@@ -581,16 +581,16 @@ pub fn gather_aligned_spm(
     let gather = table.gather::<m![K], m![D]>().by_positions::<m![G]>(&index_spm);
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, Slice, m![G % 2, D]> = gather.to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Gathers rows selected by unscaled indices beyond one PE's SPM capacity.
 #[device(chip = 1)]
 pub fn gather_byte_offsets_from_indices(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![Rows, Width]>,
-    index: &HbmTensor<i32, Chip, m![IdxRows, Indices]>,
-) -> HbmTensor<bf16, Chip, m![IdxRows, Indices, Width]> {
+    table: &DramTensor<bf16, Chip, m![Rows, Width]>,
+    index: &DramTensor<i32, Chip, m![IdxRows, Indices]>,
+) -> DramTensor<bf16, Chip, m![IdxRows, Indices, Width]> {
     type Slice = m![IdxRows, Indices / 8];
     type Packet = m![Indices % 8];
     const ROW_BYTES: i32 = (<m![Width]>::SIZE * size_of::<bf16>()) as i32;
@@ -609,29 +609,29 @@ pub fn gather_byte_offsets_from_indices(
         .vector_final()
         .commit_trim::<Packet>()
         .commit();
-    let offsets: HbmTensor<i32, Chip, m![IdxRows, Indices]> = scaled.to_hbm(&mut device.tdma);
+    let offsets: DramTensor<i32, Chip, m![IdxRows, Indices]> = scaled.to_dram(&mut device.tdma);
 
     let values: DmTensor<bf16, Chip, PaddedCluster, Slice, m![Indices % 8, Width]> = table
         .gather::<m![Rows], m![Width]>()
         .by_byte_offsets::<m![IdxRows, Indices]>(&offsets)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }
 
-/// Gathers rows selected by a large unscaled index supplied in HBM.
+/// Gathers rows selected by a large unscaled index supplied in DRAM.
 #[device(chip = 1)]
 pub fn gather_spm_split_index(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![Rows, Width]>,
-    index: &HbmTensor<i32, Chip, m![IdxRows, Indices]>,
-) -> HbmTensor<bf16, Chip, m![IdxRows, Indices, Width]> {
+    table: &DramTensor<bf16, Chip, m![Rows, Width]>,
+    index: &DramTensor<i32, Chip, m![IdxRows, Indices]>,
+) -> DramTensor<bf16, Chip, m![IdxRows, Indices, Width]> {
     type FullSlice = m![IdxRows # 256];
     type Slice = m![IdxRows, Indices % 32 / 2];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
 
     let index_dm: DmTensor<i32, Chip, BroadcastCluster, FullSlice, m![Indices]> = index.to_dm(&mut device.tdma);
-    let mut out = HbmTensor::<bf16, Chip, m![IdxRows, Indices, Width]>::new();
+    let mut out = DramTensor::<bf16, Chip, m![IdxRows, Indices, Width]>::new();
     // Four 512-entry SPM windows fit the per-PE budget; tiled writes reassemble the result.
     for c in 0..<m![Indices / 32]>::SIZE {
         let chunk_spm: SpmTensor<i32, Chip, BroadcastCluster, DummyPe, m![IdxRows, Indices % 32]> = index_dm
@@ -643,7 +643,7 @@ pub fn gather_spm_split_index(
             .by_positions::<m![IdxRows, Indices % 32]>(&chunk_spm)
             .to_dm(&mut device.tdma);
 
-        values.view().to_hbm_view(
+        values.view().to_dram_view(
             &mut device.tdma,
             out.view_mut()
                 .tile::<m![Indices / 32], 1, m![IdxRows, 1 #{!} 4, Indices % 32, Width]>(c),
@@ -657,9 +657,9 @@ pub fn gather_spm_split_index(
 #[device(chip = 1)]
 pub fn gather_placed_spm(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![CL, G]>,
-) -> HbmTensor<bf16, Chip, m![CL, G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![CL, G]>,
+) -> DramTensor<bf16, Chip, m![CL, G, D]> {
     type Slice = m![G / 2];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
 
@@ -670,7 +670,7 @@ pub fn gather_placed_spm(
         .by_positions::<m![CL, G]>(&index_spm)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Scatters through a per-cluster index list, with the cluster partition carried as an ordinary
@@ -683,9 +683,9 @@ pub fn gather_placed_spm(
 #[device(chip = 1)]
 pub fn scatter_cluster_axis_in_slice(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![CL, G, D]>,
-    index: &HbmTensor<i32, Chip, m![CL, G]>,
-    output: &mut HbmTensor<bf16, Chip, m![V, D]>,
+    data: &DramTensor<bf16, Chip, m![CL, G, D]>,
+    index: &DramTensor<i32, Chip, m![CL, G]>,
+    output: &mut DramTensor<bf16, Chip, m![V, D]>,
 ) {
     type Slice = m![CL, G / 4];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
@@ -709,9 +709,9 @@ pub fn scatter_cluster_axis_in_slice(
 #[device(chip = 1)]
 pub fn scatter_placed_cluster_domain(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![CL, G, D]>,
-    index: &HbmTensor<i32, Chip, m![CL, G]>,
-    output: &mut HbmTensor<bf16, Chip, m![V, D]>,
+    data: &DramTensor<bf16, Chip, m![CL, G, D]>,
+    index: &DramTensor<i32, Chip, m![CL, G]>,
+    output: &mut DramTensor<bf16, Chip, m![V, D]>,
 ) {
     type Slice = m![G / 2];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
@@ -735,9 +735,9 @@ pub fn scatter_placed_cluster_domain(
 #[device(chip = 1)]
 pub fn scatter_payload_between_index_axes(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![G, A, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-    output: &mut HbmTensor<bf16, Chip, m![V, A, D]>,
+    data: &DramTensor<bf16, Chip, m![G, A, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+    output: &mut DramTensor<bf16, Chip, m![V, A, D]>,
 ) {
     type Slice = m![G / 2];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
@@ -760,15 +760,15 @@ pub fn scatter_payload_between_index_axes(
 #[device(chip = 1)]
 pub fn gather_by_table_axis_digit(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![G, K % 2, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![G, K % 2, D]> {
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, K % 2, D]> = table
         .gather::<m![K / 2], m![K % 2, D]>()
         .by_byte_offsets::<m![G]>(index)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Gathers through a per-cluster index list whose cluster partition is an ordinary axis of the
@@ -779,9 +779,9 @@ pub fn gather_by_table_axis_digit(
 #[device(chip = 1)]
 pub fn gather_cluster_axis_in_slice(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![CL, G]>,
-) -> HbmTensor<bf16, Chip, m![CL, G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![CL, G]>,
+) -> DramTensor<bf16, Chip, m![CL, G, D]> {
     type Slice = m![CL, G / 4];
     type DummyPe = m![1 # { Slice::SIZE / SLICES_PER_PE }];
 
@@ -792,7 +792,7 @@ pub fn gather_cluster_axis_in_slice(
         .by_positions::<m![CL, G]>(&index_spm)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Gathers through an index whose element mapping scrambles the digits of one axis.
@@ -803,24 +803,24 @@ pub fn gather_cluster_axis_in_slice(
 #[device(chip = 1)]
 pub fn gather_scrambled_index_digits(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![G / 4, G % 2, G / 2 % 2]>,
-) -> HbmTensor<bf16, Chip, m![G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![G / 4, G % 2, G / 2 % 2]>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
         .by_byte_offsets::<m![G / 4, G % 2, G / 2 % 2]>(index)
         .to_dm(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Binds a scatter plan to a name before supplying its values.
 #[device(chip = 1)]
 pub fn scatter_rebound_plan(
     device: &mut Device,
-    data: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![K]>,
-    output: &mut HbmTensor<bf16, Chip, m![C, D]>,
+    data: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![K]>,
+    output: &mut DramTensor<bf16, Chip, m![C, D]>,
 ) {
     let data_dm: DmTensor<bf16, Chip, PaddedCluster, m![K / 2], m![K % 2, D]> = data.to_dm(&mut device.tdma);
 

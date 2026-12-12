@@ -23,8 +23,8 @@ The storage modules document the public tensor APIs and views.
 // Assumed throughout this page.
 axes![A = 8, B = 512];
 
-// HBM tensors
-struct HbmTensor<D: Scalar, Chip: M, Element: M> {
+// DRAM tensors
+struct DramTensor<D: Scalar, Chip: M, Element: M> {
     /* ... */
     # _marker: PhantomData<(D, Chip, Element)>,
 }
@@ -49,8 +49,8 @@ struct SpmTensor<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M> {
 }
 ```
 
-HBM tensors distribute data across chips for spatial parallelism: each chip processes its own portion of the data simultaneously.
-For example, `HbmTensor<bf16, m![A], m![B]>` distributes `8 × 512 = 4096` elements across 8 chips with 512 elements per chip.
+DRAM tensors distribute data across chips for spatial parallelism: each chip processes its own portion of the data simultaneously.
+For example, `DramTensor<bf16, m![A], m![B]>` distributes `8 × 512 = 4096` elements across 8 chips with 512 elements per chip.
 The `i`-th chip's `j`-th element stores tensor index `i![A: i, B: j]`.
 
 SRAM tensor types add `Cluster` and `Slice` dimensions for finer-grained parallelism.
@@ -65,7 +65,7 @@ A plain scalar of type `D` has one value shared by all chips and clusters, where
 `TrfTensor` additionally has a `Lane` dimension that distributes TRF data across the 8 lanes per slice.
 See [Contraction Engine](../computing-tensors/contraction-engine/index.md) for details.
 
-HBM tensors carry concrete addresses.
+DRAM tensors carry concrete addresses.
 DM, SPM, TRF, and VRF tensors may receive addresses from the backend.
 Host tensors remain host-side values.
 Mapping parameters determine physical representation; storage owns addresses separately.
@@ -150,13 +150,13 @@ Since 32 slices operate in parallel, each temporal iteration processes `32 * 2 =
 
 ## NCHW Representation Trace
 
-The NCHW example makes the representation changes traceable from an HBM representation that distributes batches across four chips:
+The NCHW example makes the representation changes traceable from a DRAM representation that distributes batches across four chips:
 
 ```rust
 # extern crate furiosa_opt_std;
 # use furiosa_opt_std::prelude::*;
 # axes![N = 4, C = 64, H = 32, W = 32];
-type Hbm = HbmTensor<bf16, m![N], m![C, H, W]>;
+type Dram = DramTensor<bf16, m![N], m![C, H, W]>;
 ```
 
 Move it to DM with one active chip and one element slice per pair of channels:
@@ -172,7 +172,7 @@ The stream type `T` above uses the same channel split, but places `N, H, W` in `
 
 Trace `Index (N=1, C=17, H=3, W=5)`:
 
-- HBM selects chip `1`; its element offset is `17 * 32 * 32 + 3 * 32 + 5 = 17,509`.
+- DRAM selects chip `1`; its element offset is `17 * 32 * 32 + 3 * 32 + 5 = 17,509`.
 - DM selects slice `17 / 2 = 8`; the element mapping selects `N=1, H=3, W=5` and packet position `17 % 2 = 1`.
 - The stream selects `Time = 1 * 32 * 32 + 3 * 32 + 5 = 1,125` and `Packet = 1` on slice `8`.
 

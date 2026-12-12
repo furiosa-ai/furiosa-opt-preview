@@ -12,9 +12,9 @@ type Slices = m![A, B];
 #[device(chip = 1, pe = 1)]
 pub fn undefined_slice_committed_to_a_valid_slice(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, O]>,
-    previous: &HbmTensor<i32, Chip, m![A, B, O]>,
-) -> HbmTensor<i32, Chip, m![A, B, O]> {
+    input: &DramTensor<i32, Chip, m![A, B, O]>,
+    previous: &DramTensor<i32, Chip, m![A, B, O]>,
+) -> DramTensor<i32, Chip, m![A, B, O]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![O]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, Chip, Cluster, Slices, m![O]> = previous.to_dm(&mut device.tdma);
     let source = source.view().slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(0);
@@ -25,16 +25,16 @@ pub fn undefined_slice_committed_to_a_valid_slice(
         .collect::<m![1], m![O]>()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// A commit writes each slice in place, so it cannot carry slice `[a, b]` to slice `[b, a]`.
 #[device(chip = 1, pe = 1)]
 pub fn slice_moved_by_a_commit(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, O]>,
-    previous: &HbmTensor<i32, Chip, m![B, A, O]>,
-) -> HbmTensor<i32, Chip, m![B, A, O]> {
+    input: &DramTensor<i32, Chip, m![A, B, O]>,
+    previous: &DramTensor<i32, Chip, m![B, A, O]>,
+) -> DramTensor<i32, Chip, m![B, A, O]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![O]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, Chip, Cluster, m![B, A], m![O]> = previous.to_dm(&mut device.tdma);
     device
@@ -44,5 +44,5 @@ pub fn slice_moved_by_a_commit(
         .collect::<m![1], m![O]>()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }

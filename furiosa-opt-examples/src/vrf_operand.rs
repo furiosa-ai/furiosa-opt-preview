@@ -81,9 +81,9 @@ fn add_operand<Cluster: M, Slice: M>(
 #[device(chip = 1)]
 pub fn vrf_slice_reshape(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![W, B]>,
-    operand: &HbmTensor<i32, Chip, m![B]>,
-) -> HbmTensor<i32, Chip, m![W, B]> {
+    input: &DramTensor<i32, Chip, m![W, B]>,
+    operand: &DramTensor<i32, Chip, m![B]>,
+) -> DramTensor<i32, Chip, m![W, B]> {
     let input_dm = input.to_dm::<Cluster, Slice, m![B]>(&mut device.tdma);
     let operand_dm = operand.to_dm::<Cluster, Broadcast256, m![B]>(&mut device.tdma);
     let operand_vrf = broadcast_operand(device, &operand_dm);
@@ -91,7 +91,7 @@ pub fn vrf_slice_reshape(
     // Name the copy each slice already holds, so the operand feeds a `W`-partitioned stream.
     let operand_vrf: VrfTensor<i32, Chip, Cluster, Slice, m![B]> = unsafe { operand_vrf.reshape() };
 
-    add_operand(device, &input_dm, &operand_vrf).to_hbm(&mut device.tdma)
+    add_operand(device, &input_dm, &operand_vrf).to_dram(&mut device.tdma)
 }
 
 /// Adds a per-slice operand, regrouping the stream's own axis into a pair.
@@ -102,9 +102,9 @@ pub fn vrf_slice_reshape(
 #[device(chip = 1)]
 pub fn vrf_slice_regroup(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![W, B]>,
-    operand: &HbmTensor<i32, Chip, m![W, B]>,
-) -> HbmTensor<i32, Chip, m![W, B]> {
+    input: &DramTensor<i32, Chip, m![W, B]>,
+    operand: &DramTensor<i32, Chip, m![W, B]>,
+) -> DramTensor<i32, Chip, m![W, B]> {
     let input_dm = input.to_dm::<Cluster, SliceGrouped, m![B]>(&mut device.tdma);
     let operand_dm = operand.to_dm::<Cluster, Slice, m![B]>(&mut device.tdma);
     let operand_vrf = per_slice_operand(device, &operand_dm);
@@ -112,7 +112,7 @@ pub fn vrf_slice_regroup(
     // Same slices, grouped in pairs: the regroup keeps slice `w` holding row `w`.
     let operand_vrf: VrfTensor<i32, Chip, Cluster, SliceGrouped, m![B]> = unsafe { operand_vrf.reshape() };
 
-    add_operand(device, &input_dm, &operand_vrf).to_hbm(&mut device.tdma)
+    add_operand(device, &input_dm, &operand_vrf).to_dram(&mut device.tdma)
 }
 
 /// [`vrf_slice_reshape`] at the 64-slice topology, which is the one a default NPU config has.
@@ -122,16 +122,16 @@ pub fn vrf_slice_regroup(
 #[device(chip = 1, pe = 1)]
 pub fn vrf_slice_reshape_64(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![V, B]>,
-    operand: &HbmTensor<i32, Chip, m![B]>,
-) -> HbmTensor<i32, Chip, m![V, B]> {
+    input: &DramTensor<i32, Chip, m![V, B]>,
+    operand: &DramTensor<i32, Chip, m![B]>,
+) -> DramTensor<i32, Chip, m![V, B]> {
     let input_dm = input.to_dm::<Cluster1, Slice64, m![B]>(&mut device.tdma);
     let operand_dm = operand.to_dm::<Cluster1, Broadcast64, m![B]>(&mut device.tdma);
     let operand_vrf = broadcast_operand(device, &operand_dm);
 
     let operand_vrf: VrfTensor<i32, Chip, Cluster1, Slice64, m![B]> = unsafe { operand_vrf.reshape() };
 
-    add_operand(device, &input_dm, &operand_vrf).to_hbm(&mut device.tdma)
+    add_operand(device, &input_dm, &operand_vrf).to_dram(&mut device.tdma)
 }
 
 /// Adds a per-slice operand written under `X` / `Y`, renamed onto the stream's `W`.
@@ -142,9 +142,9 @@ pub fn vrf_slice_reshape_64(
 #[device(chip = 1)]
 pub fn vrf_slice_rename(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![W, B]>,
-    operand: &HbmTensor<i32, Chip, m![X, Y, B]>,
-) -> HbmTensor<i32, Chip, m![W, B]> {
+    input: &DramTensor<i32, Chip, m![W, B]>,
+    operand: &DramTensor<i32, Chip, m![X, Y, B]>,
+) -> DramTensor<i32, Chip, m![W, B]> {
     let input_dm = input.to_dm::<Cluster, Slice, m![B]>(&mut device.tdma);
     let operand_dm = operand.to_dm::<Cluster, SliceRenamed, m![B]>(&mut device.tdma);
     let operand_vrf = per_slice_operand(device, &operand_dm);
@@ -152,16 +152,16 @@ pub fn vrf_slice_rename(
     // The same 256 slices under the stream's own axis: slice `x * 16 + y` keeps the row it holds.
     let operand_vrf: VrfTensor<i32, Chip, Cluster, Slice, m![B]> = unsafe { operand_vrf.reshape() };
 
-    add_operand(device, &input_dm, &operand_vrf).to_hbm(&mut device.tdma)
+    add_operand(device, &input_dm, &operand_vrf).to_dram(&mut device.tdma)
 }
 
 /// Divides by one scale per 16 elements using Way4 broadcast reads.
 #[device(chip = 1, pe = 1)]
 pub fn way4_packet_broadcast(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![V, N]>,
-    scale: &HbmTensor<f32, Chip, m![V, N / 16]>,
-) -> HbmTensor<f32, Chip, m![V, N]> {
+    input: &DramTensor<f32, Chip, m![V, N]>,
+    scale: &DramTensor<f32, Chip, m![V, N / 16]>,
+) -> DramTensor<f32, Chip, m![V, N]> {
     let input_dm = input.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
     let scale_dm = scale.to_dm::<Cluster1, Slice64, m![N / 16]>(&mut device.tdma);
 
@@ -185,16 +185,16 @@ pub fn way4_packet_broadcast(
         .vector_final()
         .commit_trim::<m![N % 8]>()
         .commit::<m![N]>()
-        .to_hbm(&mut device.tdma)
+        .to_dram(&mut device.tdma)
 }
 
 /// Divides by a separate scale for each element using Way4 consecutive reads.
 #[device(chip = 1, pe = 1)]
 pub fn way4_packet_consecutive(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![V, N]>,
-    scale: &HbmTensor<f32, Chip, m![V, N]>,
-) -> HbmTensor<f32, Chip, m![V, N]> {
+    input: &DramTensor<f32, Chip, m![V, N]>,
+    scale: &DramTensor<f32, Chip, m![V, N]>,
+) -> DramTensor<f32, Chip, m![V, N]> {
     let input_dm = input.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
     let scale_dm = scale.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
 
@@ -218,16 +218,16 @@ pub fn way4_packet_consecutive(
         .vector_final()
         .commit_trim::<m![N % 8]>()
         .commit::<m![N]>()
-        .to_hbm(&mut device.tdma)
+        .to_dram(&mut device.tdma)
 }
 
 /// Adds one bias per eight-element packet using Way8 broadcast reads.
 #[device(chip = 1, pe = 1)]
 pub fn way8_packet_broadcast(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![V, N]>,
-    bias: &HbmTensor<i32, Chip, m![V, N / 8]>,
-) -> HbmTensor<i32, Chip, m![V, N]> {
+    input: &DramTensor<i32, Chip, m![V, N]>,
+    bias: &DramTensor<i32, Chip, m![V, N / 8]>,
+) -> DramTensor<i32, Chip, m![V, N]> {
     let input_dm = input.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
     let bias_dm = bias.to_dm::<Cluster1, Slice64, m![N / 8]>(&mut device.tdma);
 
@@ -249,16 +249,16 @@ pub fn way8_packet_broadcast(
         .vector_final()
         .commit_trim::<m![N % 8]>()
         .commit::<m![N]>()
-        .to_hbm(&mut device.tdma)
+        .to_dram(&mut device.tdma)
 }
 
 /// Adds a separate bias to each element using Way8 consecutive reads.
 #[device(chip = 1, pe = 1)]
 pub fn way8_packet_consecutive(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![V, N]>,
-    bias: &HbmTensor<i32, Chip, m![V, N]>,
-) -> HbmTensor<i32, Chip, m![V, N]> {
+    input: &DramTensor<i32, Chip, m![V, N]>,
+    bias: &DramTensor<i32, Chip, m![V, N]>,
+) -> DramTensor<i32, Chip, m![V, N]> {
     let input_dm = input.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
     let bias_dm = bias.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
 
@@ -280,16 +280,16 @@ pub fn way8_packet_consecutive(
         .vector_final()
         .commit_trim::<m![N % 8]>()
         .commit::<m![N]>()
-        .to_hbm(&mut device.tdma)
+        .to_dram(&mut device.tdma)
 }
 
 /// Adds one bias per 16 elements, holding its VRF address across two Way8 packets.
 #[device(chip = 1, pe = 1)]
 pub fn way8_packet_broadcast_span(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![V, N]>,
-    bias: &HbmTensor<i32, Chip, m![V, N / 16]>,
-) -> HbmTensor<i32, Chip, m![V, N]> {
+    input: &DramTensor<i32, Chip, m![V, N]>,
+    bias: &DramTensor<i32, Chip, m![V, N / 16]>,
+) -> DramTensor<i32, Chip, m![V, N]> {
     let input_dm = input.to_dm::<Cluster1, Slice64, m![N]>(&mut device.tdma);
     let bias_dm = bias.to_dm::<Cluster1, Slice64, m![N / 16]>(&mut device.tdma);
 
@@ -311,7 +311,7 @@ pub fn way8_packet_broadcast_span(
         .vector_final()
         .commit_trim::<m![N % 8]>()
         .commit::<m![N]>()
-        .to_hbm(&mut device.tdma)
+        .to_dram(&mut device.tdma)
 }
 
 /// Multi-axis VRF packets with contiguous and broadcast reads in Way8 and Way4.
@@ -328,9 +328,9 @@ pub mod multi_axis {
     #[device(chip = 1, pe = 1)]
     pub fn way8_axes_consecutive(
         device: &mut Device,
-        input: &HbmTensor<i32, Chip, m![S, T, A, B, C]>,
-        bias: &HbmTensor<i32, Chip, m![S, T, A, B, C]>,
-    ) -> HbmTensor<i32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<i32, Chip, m![S, T, A, B, C]>,
+        bias: &DramTensor<i32, Chip, m![S, T, A, B, C]>,
+    ) -> DramTensor<i32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let bias_dm = bias.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
 
@@ -352,16 +352,16 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 
     /// Adds one broadcast bias per Way8 packet.
     #[device(chip = 1, pe = 1)]
     pub fn way8_axes_broadcast(
         device: &mut Device,
-        input: &HbmTensor<i32, Chip, m![S, T, A, B, C]>,
-        bias: &HbmTensor<i32, Chip, m![S, T]>,
-    ) -> HbmTensor<i32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<i32, Chip, m![S, T, A, B, C]>,
+        bias: &DramTensor<i32, Chip, m![S, T]>,
+    ) -> DramTensor<i32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let bias_dm = bias.to_dm::<Cluster, Slice, m![T]>(&mut device.tdma);
 
@@ -383,16 +383,16 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 
     /// Divides by per-element scales through Way4 reads of `B, C`, with `A` in time.
     #[device(chip = 1, pe = 1)]
     pub fn way4_axes_consecutive(
         device: &mut Device,
-        input: &HbmTensor<f32, Chip, m![S, T, A, B, C]>,
-        scale: &HbmTensor<f32, Chip, m![S, T, A, B, C]>,
-    ) -> HbmTensor<f32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<f32, Chip, m![S, T, A, B, C]>,
+        scale: &DramTensor<f32, Chip, m![S, T, A, B, C]>,
+    ) -> DramTensor<f32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let scale_dm = scale.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
 
@@ -416,16 +416,16 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 
     /// Divides by one broadcast scale per Way4 packet.
     #[device(chip = 1, pe = 1)]
     pub fn way4_axes_broadcast(
         device: &mut Device,
-        input: &HbmTensor<f32, Chip, m![S, T, A, B, C]>,
-        scale: &HbmTensor<f32, Chip, m![S, T, A]>,
-    ) -> HbmTensor<f32, Chip, m![S, T, A, B, C]> {
+        input: &DramTensor<f32, Chip, m![S, T, A, B, C]>,
+        scale: &DramTensor<f32, Chip, m![S, T, A]>,
+    ) -> DramTensor<f32, Chip, m![S, T, A, B, C]> {
         let input_dm = input.to_dm::<Cluster, Slice, m![T, A, B, C]>(&mut device.tdma);
         let scale_dm = scale.to_dm::<Cluster, Slice, m![T, A]>(&mut device.tdma);
 
@@ -449,6 +449,6 @@ pub mod multi_axis {
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
-            .to_hbm(&mut device.tdma)
+            .to_dram(&mut device.tdma)
     }
 }

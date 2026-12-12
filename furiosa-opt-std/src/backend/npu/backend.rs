@@ -17,7 +17,7 @@ use furiosa_opt_rt as rt;
 
 /// NPU backend.
 ///
-/// Host storage uses packed CPU memory; an HBM tensor's bytes live on the device and its host
+/// Host storage uses packed CPU memory; a DRAM tensor's bytes live on the device and its host
 /// side holds none.
 #[derive(Debug, Clone, Copy)]
 pub struct Npu;

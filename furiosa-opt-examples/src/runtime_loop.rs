@@ -9,7 +9,7 @@ use furiosa_opt_std::prelude::*;
 axes![Slice = 64, Width = 8];
 
 type Row = DmTensor<i32, m![1], m![1], m![Slice], m![Width]>;
-type Tensor = HbmTensor<i32, m![1], m![Slice, Width]>;
+type Tensor = DramTensor<i32, m![1], m![Slice, Width]>;
 
 /// Adds a constant to every element and returns a new DM tensor.
 fn add_const(device: &mut Device, row: &Row, amount: i32) -> Row {
@@ -45,7 +45,7 @@ pub fn loop_reassign_then_write(device: &mut Device, input: &Tensor) -> Tensor {
         let updated = add_const(device, &row, 2);
         updated.view().to_dm_view(&mut device.tdma, row.view_mut());
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// Reassigns a reference that first refers to `original`, then reads both after the loop.
@@ -62,7 +62,7 @@ pub fn loop_reassign_ref_keeps_original(device: &mut Device, input: &Tensor) -> 
         next = std::mem::ManuallyDrop::new(add_const(device, current, 1));
         current = &next;
     }
-    (original.to_hbm(&mut device.tdma), current.to_hbm(&mut device.tdma))
+    (original.to_dram(&mut device.tdma), current.to_dram(&mut device.tdma))
 }
 
 /// Reassigns two references that start at different tensors to the same new tensor.
@@ -82,5 +82,5 @@ pub fn loop_reassign_refs_share_next(device: &mut Device, a: &Tensor, b: &Tensor
         left = &next;
         right = &next;
     }
-    (left.to_hbm(&mut device.tdma), right.to_hbm(&mut device.tdma))
+    (left.to_dram(&mut device.tdma), right.to_dram(&mut device.tdma))
 }

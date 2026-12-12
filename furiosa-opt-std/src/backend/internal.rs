@@ -11,8 +11,8 @@ use super::indirect::IndexUnit;
 use crate::Error;
 use crate::cast::{ContractionAccumulator, ContractionCast};
 use crate::runtime::{
-    DeviceOutput, DeviceSend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Kind,
-    Launched, Placement, Submitted, Topology, Usage,
+    DeviceOutput, DeviceSend, DramBufferSlice, DramBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut,
+    Kind, Launched, Placement, Submitted, Topology, Usage,
 };
 use crate::scalar::{MaterializableScalar, Scalar};
 use crate::tensor::memory::{DmAllocError, DmTensor};
@@ -73,14 +73,14 @@ pub trait Runtime: Sized + 'static {
     /// the caller checked every length, and foreign buffers are refused by the backend.
     fn write<'a>(
         device: &Self::Device,
-        pairs: Vec<(HostBufferSlice<'a>, HbmBufferSliceMut<'a, Self>)>,
+        pairs: Vec<(HostBufferSlice<'a>, DramBufferSliceMut<'a, Self>)>,
     ) -> impl Future<Output = Result<(), Error>>;
 
     /// Copies a batch in one runtime read, into each host's bytes chip after chip in rank order;
     /// the caller checked every length, and foreign buffers are refused by the backend.
     fn read<'a>(
         device: &Self::Device,
-        pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
+        pairs: Vec<(DramBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
     ) -> impl Future<Output = Result<(), Error>>;
 
     /// Resolves once every launch and transfer submitted on `device` before this call ended; the
@@ -168,10 +168,10 @@ pub trait Backend: Runtime {
     fn into_vec<D: MaterializableScalar>(storage: Self::Storage<D>, mapping: &Mapping) -> Vec<D>;
 
     /// Serialize the storage to its dense physical device byte image (`mapping`-order, packed on
-    /// `D::BITS`): the exact bytes that sit in HBM / DM, half the logical length for a 4-bit `D`. The
+    /// `D::BITS`): the exact bytes that sit in DRAM / DM, half the logical length for a 4-bit `D`. The
     /// default decodes to a logical `Vec<D>` and re-packs via [`Scalar::to_buf`]; a backend whose
     /// storage already IS the packed image (Cpu / Npu's [`crate::storage::BufStorage`]) overrides this to move the
-    /// internal bytes out directly. Backs [`crate::tensor::memory::HbmTensor::to_buf`].
+    /// internal bytes out directly. Backs [`crate::tensor::memory::DramTensor::to_buf`].
     fn into_buf<D: MaterializableScalar>(storage: Self::Storage<D>, mapping: &Mapping) -> Vec<u8> {
         D::to_buf(&Self::into_vec(storage, mapping))
     }

@@ -10,8 +10,8 @@ type Cluster = m![B / 2048 % 2];
 // Each cluster contracts one 2048-element half of the 4096-element B tile.
 fn contraction_over_b_2048(
     device: &mut Device,
-    lhs: HbmTensorView<'_, i8, Chip, m![1 # 16, A % 1024, 1 # 4, B % 4096]>,
-    rhs: HbmTensorView<'_, i8, Chip, m![1 # 4, B % 4096, 1 # 256, C % 64]>,
+    lhs: DramTensorView<'_, i8, Chip, m![1 # 16, A % 1024, 1 # 4, B % 4096]>,
+    rhs: DramTensorView<'_, i8, Chip, m![1 # 4, B % 4096, 1 # 256, C % 64]>,
     out: DmTensorViewMut<'_, i8, Chip, Cluster, m![A / 128 % 8, 1 # 32], m![C % 8, A % 128, C / 8 % 8]>,
 ) {
     let lhs = lhs.to_dm::<Cluster, m![A / 64 % 16, B / 128 % 16], m![A % 64, B % 128]>(&mut device.tdma);
@@ -79,8 +79,8 @@ fn contraction_over_b_2048(
 
 fn contraction_tile(
     device: &mut Device,
-    lhs: &HbmTensorView<'_, i8, Chip, m![1 # 16, A % 1024, B]>,
-    rhs: &HbmTensorView<'_, i8, Chip, m![B, 1 # 256, C % 64]>,
+    lhs: &DramTensorView<'_, i8, Chip, m![1 # 16, A % 1024, B]>,
+    rhs: &DramTensorView<'_, i8, Chip, m![B, 1 # 256, C % 64]>,
     tile: usize,
     out: DmTensorViewMut<'_, i8, Chip, Cluster, m![A / 128 % 8, 1 # 32], m![C % 8, A % 128, C / 8 % 8]>,
 ) {
@@ -153,12 +153,12 @@ fn reduce_over_cluster(
 #[device(chip = 1)]
 pub fn matmul_16384(
     device: &mut Device,
-    lhs: &HbmTensor<i8, m![1], m![A, B]>,
-    rhs: &HbmTensor<i8, m![1], m![B, C]>,
-) -> HbmTensor<i8, m![1], m![A, C]> {
-    let mut out = HbmTensor::<i8, m![1], m![A, C]>::new();
+    lhs: &DramTensor<i8, m![1], m![A, B]>,
+    rhs: &DramTensor<i8, m![1], m![B, C]>,
+) -> DramTensor<i8, m![1], m![A, C]> {
+    let mut out = DramTensor::<i8, m![1], m![A, C]>::new();
 
-    // Split C first so each contraction result fits in DM and can be stored directly to HBM.
+    // Split C first so each contraction result fits in DM and can be stored directly to DRAM.
     for i in 0..256 {
         let rhs_tile = rhs.view().tile::<m![C / 64], 1, m![B, 1 # 256, C % 64]>(i);
         for a in 0..16 {
@@ -184,7 +184,7 @@ pub fn matmul_16384(
                 .view_mut()
                 .tile::<m![A / 1024], 1, m![1 #{!} 16, A % 1024, C]>(a)
                 .tile::<m![C / 64], 1, m![1 #{!} 16, A % 1024, 1 #{!} 256, C % 64]>(i);
-            reduced.view().to_hbm_view(&mut device.tdma, out_tile);
+            reduced.view().to_dram_view(&mut device.tdma, out_tile);
         }
     }
 

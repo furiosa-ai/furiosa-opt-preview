@@ -2,9 +2,9 @@ use furiosa_opt_examples::spm_scalar::*;
 use furiosa_opt_std::prelude::*;
 
 #[tokio::test]
-async fn scalar_spm_hbm_host_round_trip() -> eyre::Result<()> {
+async fn scalar_spm_dram_host_round_trip() -> eyre::Result<()> {
     let mut device = Device::new(initialize.topology())?;
-    let scale = HbmScalar::from_host(71i32, &mut device.pdma).await?;
+    let scale = DramScalar::from_host(71i32, &mut device.pdma).await?;
     let output = launch(initialize, (&mut device, &scale)).await?;
     let actual = output.to_host::<m![E]>(&mut device.pdma).await?.into_vec();
     let expected = (0..16).map(|i| 71 + i).collect::<Vec<_>>();
@@ -22,7 +22,7 @@ async fn dma_supports_distributed_and_replicated_pe_payloads() -> eyre::Result<(
     let mut device = Device::new(dma_distributed.topology())?;
     let expected = (0..64).map(|i| 100 + i * 13).collect::<Vec<_>>();
     let input: Distributed = HostTensor::<i32, m![P, E]>::from_vec(expected.clone())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(dma_distributed, (&mut device, &input)).await?;
     assert_eq!(output.to_host::<m![P, E]>(&mut device.pdma).await?.into_vec(), expected);
@@ -35,7 +35,7 @@ async fn dma_supports_distributed_and_replicated_pe_payloads() -> eyre::Result<(
         output.to_host::<m![P, E]>(&mut device.pdma).await?.into_vec(),
         expected.iter().map(|v| v + 7).collect::<Vec<_>>()
     );
-    let scale = HbmScalar::from_host(9i32, &mut device.pdma).await?;
+    let scale = DramScalar::from_host(9i32, &mut device.pdma).await?;
     let output = launch(scalar_to_distributed, (&mut device, &scale)).await?;
     assert_eq!(
         output.to_host::<m![P, E]>(&mut device.pdma).await?.into_vec(),
@@ -43,7 +43,7 @@ async fn dma_supports_distributed_and_replicated_pe_payloads() -> eyre::Result<(
     );
     let expected = (0..16).map(|i| 200 + i * 17).collect::<Vec<_>>();
     let input: Vector = HostTensor::<i32, m![E]>::from_vec(expected.clone())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(dma_replicated, (&mut device, &input)).await?;
     assert_eq!(output.to_host::<m![E]>(&mut device.pdma).await?.into_vec(), expected);
@@ -65,7 +65,7 @@ async fn dma_preserves_distinct_cluster_and_pe_values() -> eyre::Result<()> {
     let mut device = Device::new(dma_clustered.topology())?;
     let expected = (0..128).map(|i| 1000 + i * 37).collect::<Vec<_>>();
     let input: Clustered = HostTensor::<i32, m![C, P, E]>::from_vec(expected.clone())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(dma_clustered, (&mut device, &input)).await?;
     assert_eq!(
@@ -83,10 +83,10 @@ async fn dma_preserves_distinct_cluster_and_pe_values() -> eyre::Result<()> {
 #[tokio::test]
 async fn cluster_local_scalars_and_control_flow() -> eyre::Result<()> {
     let mut device = Device::new(clustered_scalar_update.topology())?;
-    let scale = HbmScalar::from_host(17i32, &mut device.pdma).await?;
+    let scale = DramScalar::from_host(17i32, &mut device.pdma).await?;
     let expected = (0..128).map(|i| 1000 + i * 37).collect::<Vec<_>>();
     let input: Clustered = HostTensor::<i32, m![C, P, E]>::from_vec(expected.clone())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(clustered_scalar_update, (&mut device, &input, &scale)).await?;
     assert_eq!(
@@ -94,7 +94,7 @@ async fn cluster_local_scalars_and_control_flow() -> eyre::Result<()> {
         expected.iter().map(|x| x * 3 + 17).collect::<Vec<_>>()
     );
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([1, 20, 30, 40, 3, 50, 60, 70])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(clustered_varying_index, (&mut device, &input)).await?;
     assert_eq!(
@@ -105,13 +105,13 @@ async fn cluster_local_scalars_and_control_flow() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn subtraction_into_new_spm_preserves_source_through_hbm_host() -> eyre::Result<()> {
+async fn subtraction_into_new_spm_preserves_source_through_dram_host() -> eyre::Result<()> {
     let mut device = Device::new(subtract_into_new_spm.topology())?;
     let original = [0, 3, 8, 20, -2, 5, 13, 100];
     let input = HostTensor::<i32, m![C, P]>::from_vec(original)
-        .to_hbm::<m![1], m![C, P]>(&mut device.pdma)
+        .to_dram::<m![1], m![C, P]>(&mut device.pdma)
         .await?;
-    let offset = HbmScalar::from_host(5i32, &mut device.pdma).await?;
+    let offset = DramScalar::from_host(5i32, &mut device.pdma).await?;
     let (source, result) = launch(subtract_into_new_spm, (&mut device, &input, &offset)).await?;
     let source = source.to_host::<m![C, P]>(&mut device.pdma).await?;
     let result = result.to_host::<m![C, P]>(&mut device.pdma).await?;
@@ -125,7 +125,7 @@ async fn reshape_selects_pe0_without_changing_other_pe_values() -> eyre::Result<
     let mut device = Device::new(reshape_pe0_update.topology())?;
     let original = (0..128).map(|i| i * 7 - 100).collect::<Vec<i32>>();
     let input = HostTensor::<i32, m![C, P, E]>::from_vec(original.clone())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(reshape_pe0_update, (&mut device, &input)).await?;
     let actual = output.to_host::<m![C, P, E]>(&mut device.pdma).await?.into_vec();
@@ -142,7 +142,7 @@ async fn reshape_selects_pe0_without_changing_other_pe_values() -> eyre::Result<
 async fn scalar_operators_and_index_widths_match_host() -> eyre::Result<()> {
     let mut device = Device::new(scalar_binary_operators.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([7, 3, 0, 0, 4, 9, 0, 0])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(scalar_binary_operators, (&mut device, &input)).await?;
     assert_eq!(
@@ -158,7 +158,7 @@ async fn uniform_scalar_operand_matches_host() -> eyre::Result<()> {
     let mut device = Device::new(uniform_scalar_operand.topology())?;
     let data: Vec<i32> = (0..16).map(|i| 100 + i * 3).collect();
     let input: Vector = HostTensor::<i32, m![E]>::from_vec(data.clone())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(uniform_scalar_operand, (&mut device, &input)).await?;
     assert_eq!(
@@ -173,7 +173,7 @@ async fn uniform_scalar_operand_matches_host() -> eyre::Result<()> {
 async fn a_core_program_reads_its_own_scalar() -> eyre::Result<()> {
     let mut device = Device::new(varying_scalar_operand.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([3, 10, 20, 0, 7, 30, 40, 0])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(varying_scalar_operand, (&mut device, &input)).await?;
     assert_eq!(
@@ -187,13 +187,13 @@ async fn a_core_program_reads_its_own_scalar() -> eyre::Result<()> {
 async fn uniform_scalar_branch_uses_the_host_condition() -> eyre::Result<()> {
     let mut device = Device::new(uniform_scalar_branch.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([1, 20, 30, 40, 3, 50, 60, 70])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     for (taken, expected) in [
         (true, [1, 120, 30, 40, 3, 150, 60, 70]),
         (false, [1, 20, 230, 40, 3, 50, 260, 70]),
     ] {
-        let condition = HbmScalar::from_host(taken, &mut device.pdma).await?;
+        let condition = DramScalar::from_host(taken, &mut device.pdma).await?;
         let output = launch(uniform_scalar_branch, (&mut device, &input, &condition)).await?;
         assert_eq!(output.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(), expected);
     }
@@ -205,9 +205,9 @@ async fn uniform_scalar_branch_uses_the_host_condition() -> eyre::Result<()> {
 async fn a_uniform_scalar_carries_a_host_value_to_each_cluster() -> eyre::Result<()> {
     let mut device = Device::new(uniform_scalar_seed.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([3, 10, 20, 0, 7, 30, 40, 0])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
-    let scale = HbmScalar::from_host(5i32, &mut device.pdma).await?;
+    let scale = DramScalar::from_host(5i32, &mut device.pdma).await?;
     let output = launch(uniform_scalar_seed, (&mut device, &input, &scale)).await?;
     assert_eq!(
         output.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(),
@@ -221,7 +221,7 @@ async fn a_uniform_scalar_carries_a_host_value_to_each_cluster() -> eyre::Result
 async fn a_returned_scalar_is_read_by_the_next_body() -> eyre::Result<()> {
     let mut device = Device::new(scalar_result.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([2, 91, 0, 7, 8, 92, 5, 13])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(scalar_result, (&mut device, &input)).await?;
     assert_eq!(
@@ -236,7 +236,7 @@ async fn a_returned_scalar_is_read_by_the_next_body() -> eyre::Result<()> {
 async fn a_uniform_seed_accumulates_per_cluster() -> eyre::Result<()> {
     let mut device = Device::new(uniform_accumulator.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([2, 91, 0, 7, 8, 92, 5, 13])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(uniform_accumulator, (&mut device, &input)).await?;
     assert_eq!(
@@ -251,7 +251,7 @@ async fn a_uniform_seed_accumulates_per_cluster() -> eyre::Result<()> {
 async fn a_returned_pair_keeps_each_placement() -> eyre::Result<()> {
     let mut device = Device::new(scalar_result_pair.topology())?;
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([2, 91, 0, 7, 8, 92, 5, 13])
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
     let output = launch(scalar_result_pair, (&mut device, &input)).await?;
     assert_eq!(
@@ -267,10 +267,10 @@ async fn gather_window_lengths_clamp_and_replicate() -> eyre::Result<()> {
     let mut device = Device::new(gather_window_lengths.topology())?;
     let original = [0, 3, 8, 20, 5, 6, 13, 100];
     let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec(original)
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?;
-    let begin = HbmScalar::from_host(5i32, &mut device.pdma).await?;
-    let capacity = HbmScalar::from_host(8i32, &mut device.pdma).await?;
+    let begin = DramScalar::from_host(5i32, &mut device.pdma).await?;
+    let capacity = DramScalar::from_host(8i32, &mut device.pdma).await?;
     let (source, result) = launch(gather_window_lengths, (&mut device, &input, &begin, &capacity)).await?;
     assert_eq!(source.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(), original);
     assert_eq!(

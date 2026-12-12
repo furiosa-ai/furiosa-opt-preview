@@ -61,7 +61,7 @@ pub use per_cluster::{
     ClusterContext, LocalFamily, LocalResult, PerCluster, ScalarPlacement, ScalarReadFamily, SpmReadFamily,
     SpmTensorLocal, SpmTensorLocalMut, SpmTensorLocalRef, SpmWriteFamily,
 };
-pub use runtime::{Device, HbmBuffer, Placement, ToPlacements, Topology};
+pub use runtime::{Device, DramBuffer, Placement, ToPlacements, Topology};
 pub use spm_scalar::SpmScalar;
 
 /// The packets each slice of a tag-filtered stream emitted, which the host model and the LIR
@@ -105,8 +105,8 @@ pub mod prelude {
     pub use super::engine::vector::{alu::*, branch::*, layer::*, op::*, operand::*, scalar::*, stage, tensor::*};
     pub use super::engine::*;
     pub use super::runtime::{
-        Access, Bind, Chips, CurrentBackend, Device, DeviceError, DeviceFn, DeviceSend, HbmBuffer, HbmBufferSlice,
-        HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Kernel, Loadable, Placement, ToPlacements,
+        Access, Bind, Chips, CurrentBackend, Device, DeviceError, DeviceFn, DeviceSend, DramBuffer, DramBufferSlice,
+        DramBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Kernel, Loadable, Placement, ToPlacements,
         Topology, launch,
     };
     pub use super::spm_scalar::SpmScalar;

@@ -11,8 +11,8 @@ type Cluster = m![1];
 
 fn vrf_add_kernel_segmented(
     device: &mut Device,
-    lhs: HbmTensorView<'_, i32, Chip, m![A, B]>,
-    rhs: HbmTensorView<'_, i32, Chip, m![B]>,
+    lhs: DramTensorView<'_, i32, Chip, m![A, B]>,
+    rhs: DramTensorView<'_, i32, Chip, m![B]>,
     mut out: DmTensor<i32, Chip, Cluster, m![A / 2 # 64], m![A % 2, B]>,
 ) -> DmTensor<i32, Chip, Cluster, m![A / 2 # 64], m![A % 2, B]> {
     // Load lhs into DM (mainstream data)
@@ -56,14 +56,14 @@ fn vrf_add_kernel_segmented(
 #[device(chip = 1, pe = 1)]
 pub fn vrf_add_segmented(
     device: &mut Device,
-    lhs: &HbmTensor<i32, Chip, m![A, B]>,
-    rhs: &HbmTensor<i32, Chip, m![B]>,
-) -> HbmTensor<i32, Chip, m![A, B]> {
+    lhs: &DramTensor<i32, Chip, m![A, B]>,
+    rhs: &DramTensor<i32, Chip, m![B]>,
+) -> DramTensor<i32, Chip, m![A, B]> {
     type ResultDmTensor = DmTensor<i32, Chip, Cluster, m![A / 2 # 64], m![A % 2, B]>;
     let result = ResultDmTensor::new();
 
     let result = vrf_add_kernel_segmented(device, lhs.view(), rhs.view(), result);
 
-    // Write result back to HBM
-    result.to_hbm(&mut device.tdma)
+    // Write result back to DRAM
+    result.to_dram(&mut device.tdma)
 }

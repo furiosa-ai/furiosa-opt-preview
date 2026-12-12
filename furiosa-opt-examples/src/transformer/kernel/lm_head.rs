@@ -9,8 +9,8 @@ pub(crate) type Slice = m![Wp / 16 % 256];
 pub(crate) fn forward(
     device: &mut Device,
     input: &DmTensor<bf16, Chip, Cluster, Slice, m![H]>,
-    weight: HbmTensorView<'_, bf16, Chip, m![Wp / 8192, Wp % 8192, H]>,
-    out: &mut HbmTensor<bf16, Chip, m![Wp]>,
+    weight: DramTensorView<'_, bf16, Chip, m![Wp / 8192, Wp % 8192, H]>,
+    out: &mut DramTensor<bf16, Chip, m![Wp]>,
 ) {
     let mut logits: DmTensor<bf16, Chip, Cluster, Slice, m![Wp / 8192, Wp % 16]> = DmTensor::new();
 
@@ -54,5 +54,5 @@ pub(crate) fn forward(
         .commit_trim::<m![Wp % 16]>()
         .commit();
 
-    logits.view().to_hbm_view(&mut device.tdma, out.view_mut());
+    logits.view().to_dram_view(&mut device.tdma, out.view_mut());
 }

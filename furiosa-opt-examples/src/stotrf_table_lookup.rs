@@ -29,10 +29,10 @@ type TokSlice = m![Tok % 8 # 256];
 #[device(chip = 1)]
 pub fn stotrf_table_lookup_gemm(
     device: &mut Device,
-    act: &HbmTensor<f8e4m3, Chip, m![Tok, Red]>,
-    weight: &HbmTensor<f4e2m1, Chip, m![Out, Red]>,
-    w_scale: &HbmTensor<bf16, Chip, m![Out]>,
-) -> HbmTensor<bf16, Chip, m![Tok, Out]> {
+    act: &DramTensor<f8e4m3, Chip, m![Tok, Red]>,
+    weight: &DramTensor<f4e2m1, Chip, m![Out, Red]>,
+    w_scale: &DramTensor<bf16, Chip, m![Out]>,
+) -> DramTensor<bf16, Chip, m![Tok, Out]> {
     const {
         assert!(
             Red::SIZE % 64 == 0,
@@ -121,7 +121,7 @@ pub fn stotrf_table_lookup_gemm(
             );
     }
 
-    let mut out = HbmTensor::<bf16, Chip, m![Tok, Out]>::new();
-    out_dm.view().to_hbm_view(&mut device.tdma, out.view_mut());
+    let mut out = DramTensor::<bf16, Chip, m![Tok, Out]>::new();
+    out_dm.view().to_dram_view(&mut device.tdma, out.view_mut());
     out
 }

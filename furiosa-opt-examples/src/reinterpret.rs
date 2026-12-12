@@ -7,15 +7,15 @@ axes![S = 512, R = 8, W = 32];
 #[device(chip = 1)]
 pub fn reinterpret(
     device: &mut Device,
-    bytes: &HbmTensor<i8, m![1], m![S, R, W]>,
-    halves: &mut HbmTensor<f32, m![1], m![S, R, W / 4]>,
-) -> HbmTensor<f32, m![1], m![S, R, W / 4]> {
+    bytes: &DramTensor<i8, m![1], m![S, R, W]>,
+    halves: &mut DramTensor<f32, m![1], m![S, R, W / 4]>,
+) -> DramTensor<f32, m![1], m![S, R, W / 4]> {
     let landed: DmTensor<i8, m![1], m![S / 256], m![S % 256], m![R, W]> = bytes.to_dm(&mut device.tdma);
     // SAFETY (both views): each FP32 cell is the four bytes it sits on, in order.
     let words = unsafe { landed.view().reinterpret::<f32, m![R, W / 4]>() };
     let scales = unsafe { landed.view().reinterpret::<f32, m![R, W / 4]>() }
         .tile::<m![R / 4], 1, m![R / 4 = 1 # 2, R % 4, W / 4]>(1);
-    scales.to_hbm_view(
+    scales.to_dram_view(
         &mut device.tdma,
         halves
             .view_mut()
@@ -23,5 +23,5 @@ pub fn reinterpret(
     );
     let mut whole: DmTensor<f32, m![1], m![S / 256], m![S % 256], m![R, W / 4]> = DmTensor::new();
     words.to_dm_view(&mut device.tdma, whole.view_mut());
-    whole.to_hbm(&mut device.tdma)
+    whole.to_dram(&mut device.tdma)
 }

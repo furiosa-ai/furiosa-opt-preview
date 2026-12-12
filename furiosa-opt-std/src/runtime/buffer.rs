@@ -7,18 +7,18 @@ use crate::Error;
 use crate::backend::{Allocation, Backend, Runtime};
 use crate::runtime::{CurrentBackend, Kind, Usage};
 
-/// A byte range at the same offset on every chip of a device, which an
-/// [`HbmTensor`](crate::tensor::memory::HbmTensor) takes by `TryFrom` and gives back by
-/// `into_buffer`. [`HbmBuffer::slice`] picks chips and a byte range of each, for a transfer or,
-/// through `HbmTensorView::try_from`, a typed tensor view. It splits into disjoint owners with
+/// A byte range at the same offset on every chip of a device, which a
+/// [`DramTensor`](crate::tensor::memory::DramTensor) takes by `TryFrom` and gives back by
+/// `into_buffer`. [`DramBuffer::slice`] picks chips and a byte range of each, for a transfer or,
+/// through `DramTensorView::try_from`, a typed tensor view. It splits into disjoint owners with
 /// `split_at`, and has no `Clone`; `alias` makes a second owner. Compiled launches reuse
 /// memory in submission order under their executable's ordering contract, including peer accesses,
 /// and a transfer waits for the device work submitted before it on its bytes; a launch that
 /// conflicts with other work outside that ordered overlap is `DeviceError::Busy`.
 /// `addr()` is where it starts.
-pub struct HbmBuffer<B: Runtime = CurrentBackend>(pub(crate) B::Buffer);
+pub struct DramBuffer<B: Runtime = CurrentBackend>(pub(crate) B::Buffer);
 
-impl<B: Backend> HbmBuffer<B> {
+impl<B: Backend> DramBuffer<B> {
     /// `bytes` uninitialized bytes on every chip of `device`, which a multi-chip function's device
     /// code reaches only on its own chip; [`DeviceError::OutOfMemory`](super::DeviceError) when no
     /// span is free.
@@ -39,7 +39,7 @@ impl<B: Backend> HbmBuffer<B> {
         self.0.ready()
     }
 
-    /// Bytes on each chip (an `HbmTensor`'s `size()` counts every chip).
+    /// Bytes on each chip (a `DramTensor`'s `size()` counts every chip).
     pub fn size(&self) -> usize {
         self.0.size()
     }
@@ -65,13 +65,13 @@ impl<B: Backend> HbmBuffer<B> {
         self.0.alias(bytes).map(Self)
     }
 
-    /// `bytes` of each chip's range on `chips`, to copy to the host with [`HbmBufferSlice::to_host`].
+    /// `bytes` of each chip's range on `chips`, to copy to the host with [`DramBufferSlice::to_host`].
     pub fn slice(
         &self,
         chips: impl Into<Chips>,
         bytes: impl RangeBounds<usize>,
-    ) -> Result<HbmBufferSlice<'_, B>, Error> {
-        Ok(HbmBufferSlice {
+    ) -> Result<DramBufferSlice<'_, B>, Error> {
+        Ok(DramBufferSlice {
             region: self.region(chips.into(), bytes)?,
             buffer: &self.0,
         })
@@ -82,8 +82,8 @@ impl<B: Backend> HbmBuffer<B> {
         &mut self,
         chips: impl Into<Chips>,
         bytes: impl RangeBounds<usize>,
-    ) -> Result<HbmBufferSliceMut<'_, B>, Error> {
-        Ok(HbmBufferSliceMut {
+    ) -> Result<DramBufferSliceMut<'_, B>, Error> {
+        Ok(DramBufferSliceMut {
             region: self.region(chips.into(), bytes)?,
             buffer: &mut self.0,
         })
@@ -175,21 +175,21 @@ impl Region {
     }
 }
 
-/// Part of a [`HbmBuffer`] to read: some of its chips and a byte range of each.
+/// Part of a [`DramBuffer`] to read: some of its chips and a byte range of each.
 #[derive(Debug)]
-pub struct HbmBufferSlice<'a, B: Runtime = CurrentBackend> {
+pub struct DramBufferSlice<'a, B: Runtime = CurrentBackend> {
     pub(crate) buffer: &'a B::Buffer,
     pub(crate) region: Region,
 }
 
-/// Part of a [`HbmBuffer`] to write: some of its chips and a byte range of each.
+/// Part of a [`DramBuffer`] to write: some of its chips and a byte range of each.
 #[derive(Debug)]
-pub struct HbmBufferSliceMut<'a, B: Runtime = CurrentBackend> {
+pub struct DramBufferSliceMut<'a, B: Runtime = CurrentBackend> {
     pub(crate) buffer: &'a mut B::Buffer,
     pub(crate) region: Region,
 }
 
-impl<'a, B: Backend> HbmBufferSlice<'a, B> {
+impl<'a, B: Backend> DramBufferSlice<'a, B> {
     /// Bytes this slice covers on each of its chips.
     pub fn size(&self) -> usize {
         self.region.bytes.len()
@@ -209,7 +209,7 @@ impl<'a, B: Backend> HbmBufferSlice<'a, B> {
     }
 }
 
-impl<'a, B: Backend> HbmBufferSliceMut<'a, B> {
+impl<'a, B: Backend> DramBufferSliceMut<'a, B> {
     /// Every chip and byte of `buffer`.
     pub(crate) fn whole(buffer: &'a mut B::Buffer) -> Self {
         Self {
@@ -219,15 +219,15 @@ impl<'a, B: Backend> HbmBufferSliceMut<'a, B> {
     }
 
     /// The same bytes, to read.
-    pub(crate) fn as_ref(&self) -> HbmBufferSlice<'_, B> {
-        HbmBufferSlice {
+    pub(crate) fn as_ref(&self) -> DramBufferSlice<'_, B> {
+        DramBufferSlice {
             buffer: &*self.buffer,
             region: self.region.clone(),
         }
     }
 }
 
-impl<B: Backend> Clone for HbmBufferSlice<'_, B> {
+impl<B: Backend> Clone for DramBufferSlice<'_, B> {
     fn clone(&self) -> Self {
         Self {
             buffer: self.buffer,
@@ -236,14 +236,14 @@ impl<B: Backend> Clone for HbmBufferSlice<'_, B> {
     }
 }
 
-impl<'a, B: Backend> From<&'a HbmBuffer<B>> for HbmBufferSlice<'a, B> {
-    fn from(buffer: &'a HbmBuffer<B>) -> Self {
+impl<'a, B: Backend> From<&'a DramBuffer<B>> for DramBufferSlice<'a, B> {
+    fn from(buffer: &'a DramBuffer<B>) -> Self {
         buffer.slice(.., ..).expect("every chip and byte is inside the buffer")
     }
 }
 
-impl<'a, B: Backend> From<&'a mut HbmBuffer<B>> for HbmBufferSliceMut<'a, B> {
-    fn from(buffer: &'a mut HbmBuffer<B>) -> Self {
+impl<'a, B: Backend> From<&'a mut DramBuffer<B>> for DramBufferSliceMut<'a, B> {
+    fn from(buffer: &'a mut DramBuffer<B>) -> Self {
         buffer
             .slice_mut(.., ..)
             .expect("every chip and byte is inside the buffer")
@@ -315,7 +315,7 @@ impl HostBuffer {
         }
     }
 
-    /// `bytes` of this memory, to copy to a device with [`HostBufferSlice::to_hbm`].
+    /// `bytes` of this memory, to copy to a device with [`HostBufferSlice::to_dram`].
     pub fn slice(&self, bytes: impl RangeBounds<usize>) -> Result<HostBufferSlice<'_>, Error> {
         let bytes =
             std::slice::try_range(bytes, ..self.len()).ok_or(Error::Invalid("the range is outside the host buffer"))?;
@@ -444,7 +444,7 @@ impl<'a> From<&'a mut HostBuffer> for HostBufferSliceMut<'a> {
     }
 }
 
-impl<B: Backend> Debug for HbmBuffer<B> {
+impl<B: Backend> Debug for DramBuffer<B> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }

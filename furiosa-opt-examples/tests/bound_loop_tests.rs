@@ -17,10 +17,10 @@ fn expected(iterations: i32) -> Vec<i32> {
 #[tokio::test]
 async fn test_loop_with_runtime_end() -> eyre::Result<()> {
     let mut device = Device::new(loop_with_runtime_end.topology())?;
-    let input_hbm = input_host().to_hbm(&mut device.pdma).await?;
+    let input_dram = input_host().to_dram(&mut device.pdma).await?;
     for (count, iterations) in [(-1, 0), (0, 0), (4, 4)] {
-        let count_hbm = HbmScalar::<i32>::from_host(count, &mut device.pdma).await?;
-        let output = launch(loop_with_runtime_end, (&mut device, &input_hbm, &count_hbm)).await?;
+        let count_dram = DramScalar::<i32>::from_host(count, &mut device.pdma).await?;
+        let output = launch(loop_with_runtime_end, (&mut device, &input_dram, &count_dram)).await?;
         assert_eq!(
             expected(iterations),
             output.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec(),
@@ -36,14 +36,14 @@ async fn test_loop_with_runtime_end() -> eyre::Result<()> {
 #[tokio::test]
 async fn test_increment_to_tile_boundary() -> eyre::Result<()> {
     let mut device = Device::new(increment_to_tile_boundary.topology())?;
-    let input_hbm = input_host().to_hbm(&mut device.pdma).await?;
+    let input_dram = input_host().to_dram(&mut device.pdma).await?;
 
     for (rows, offset, iterations) in [(1, 3, 0), (4, 3, 1), (32, 3, 5), (32, 0, 0), (32, 1, 7)] {
-        let rows_hbm = HbmScalar::<i32>::from_host(rows, &mut device.pdma).await?;
-        let offset_hbm = HbmScalar::<i32>::from_host(offset, &mut device.pdma).await?;
+        let rows_dram = DramScalar::<i32>::from_host(rows, &mut device.pdma).await?;
+        let offset_dram = DramScalar::<i32>::from_host(offset, &mut device.pdma).await?;
         let output = launch(
             increment_to_tile_boundary,
-            (&mut device, &input_hbm, &rows_hbm, &offset_hbm),
+            (&mut device, &input_dram, &rows_dram, &offset_dram),
         )
         .await?;
         assert_eq!(
@@ -60,10 +60,10 @@ async fn test_increment_to_tile_boundary() -> eyre::Result<()> {
 #[tokio::test]
 async fn test_nested_dynamic_loops() -> eyre::Result<()> {
     let mut device = Device::new(nested_dynamic_loops.topology())?;
-    let input_hbm = input_host().to_hbm(&mut device.pdma).await?;
+    let input_dram = input_host().to_dram(&mut device.pdma).await?;
     for (count, iterations) in [(0, 0), (1, 0), (4, 6)] {
-        let count_hbm = HbmScalar::<i32>::from_host(count, &mut device.pdma).await?;
-        let output = launch(nested_dynamic_loops, (&mut device, &input_hbm, &count_hbm)).await?;
+        let count_dram = DramScalar::<i32>::from_host(count, &mut device.pdma).await?;
+        let output = launch(nested_dynamic_loops, (&mut device, &input_dram, &count_dram)).await?;
         assert_eq!(
             expected(iterations),
             output.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec(),
@@ -77,10 +77,10 @@ async fn test_nested_dynamic_loops() -> eyre::Result<()> {
 #[tokio::test]
 async fn test_runtime_end_reused_in_body() -> eyre::Result<()> {
     let mut device = Device::new(runtime_end_reused_in_body.topology())?;
-    let input_hbm = input_host().to_hbm(&mut device.pdma).await?;
+    let input_dram = input_host().to_dram(&mut device.pdma).await?;
     for (count, iterations) in [(0, 0), (2, 4), (4, 16)] {
-        let count_hbm = HbmScalar::<i32>::from_host(count, &mut device.pdma).await?;
-        let output = launch(runtime_end_reused_in_body, (&mut device, &input_hbm, &count_hbm)).await?;
+        let count_dram = DramScalar::<i32>::from_host(count, &mut device.pdma).await?;
+        let output = launch(runtime_end_reused_in_body, (&mut device, &input_dram, &count_dram)).await?;
         assert_eq!(
             expected(iterations),
             output.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec(),

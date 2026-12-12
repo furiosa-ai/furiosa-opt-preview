@@ -38,7 +38,7 @@ fn negative() -> TagGuard {
 /// Stages the per-element scale the RF branches read, in the sub context.
 fn scale_to_vrf(
     device: &mut Device,
-    scale: &HbmTensor<f32, Chip, m![FP, FT]>,
+    scale: &DramTensor<f32, Chip, m![FP, FT]>,
 ) -> VrfTensor<f32, Chip, Cluster, m![FP], m![FT]> {
     let scale_dm = scale.to_dm::<Cluster, m![FP], m![FT]>(&mut device.tdma);
     device
@@ -72,8 +72,8 @@ macro_rules! tagged {
 #[device(chip = 1)]
 pub fn ve_fma_operand_reg0(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
 
     let result: DmTensor<f32, Chip, Cluster, m![FP], m![FA, FT]> = device
@@ -95,7 +95,7 @@ pub fn ve_fma_operand_reg0(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// An immediate pair in `Reg0` alongside an RF branch, with different addends on purpose.
@@ -105,9 +105,9 @@ pub fn ve_fma_operand_reg0(
 #[device(chip = 1)]
 pub fn ve_fma_operand_reg0_and_rf(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-    scale: &HbmTensor<f32, Chip, m![FP, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+    scale: &DramTensor<f32, Chip, m![FP, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
     let scale_vrf = scale_to_vrf(device, scale);
 
@@ -121,15 +121,15 @@ pub fn ve_fma_operand_reg0_and_rf(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// Two immediate pairs: `Reg0` guards the positives, `Reg1` the negatives.
 #[device(chip = 1)]
 pub fn ve_fma_operand_two_regs(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
 
     let result: DmTensor<f32, Chip, Cluster, m![FP], m![FA, FT]> = tagged!(device, input_dm)
@@ -142,15 +142,15 @@ pub fn ve_fma_operand_two_regs(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// Every immediate pair: `Reg0` the positives, `Reg1` the negatives, `Reg2` the zeros.
 #[device(chip = 1)]
 pub fn ve_fma_operand_three_regs(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
 
     let result: DmTensor<f32, Chip, Cluster, m![FP], m![FA, FT]> = tagged!(device, input_dm)
@@ -165,16 +165,16 @@ pub fn ve_fma_operand_three_regs(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// The RF branch alone, so its declared addend is the only addend in the pass.
 #[device(chip = 1)]
 pub fn ve_fma_operand_rf(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-    scale: &HbmTensor<f32, Chip, m![FP, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+    scale: &DramTensor<f32, Chip, m![FP, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
     let scale_vrf = scale_to_vrf(device, scale);
 
@@ -185,7 +185,7 @@ pub fn ve_fma_operand_rf(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// Two immediate pairs plus an RF branch, which is the most slots an RF pass can hold if the RF
@@ -193,9 +193,9 @@ pub fn ve_fma_operand_rf(
 #[device(chip = 1)]
 pub fn ve_fma_operand_two_regs_and_rf(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-    scale: &HbmTensor<f32, Chip, m![FP, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+    scale: &DramTensor<f32, Chip, m![FP, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
     let scale_vrf = scale_to_vrf(device, scale);
 
@@ -211,16 +211,16 @@ pub fn ve_fma_operand_two_regs_and_rf(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// Every immediate pair plus an RF branch: four operand slots against three add registers.
 #[device(chip = 1)]
 pub fn ve_fma_operand_three_regs_and_rf(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-    scale: &HbmTensor<f32, Chip, m![FP, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+    scale: &DramTensor<f32, Chip, m![FP, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
     let scale_vrf = scale_to_vrf(device, scale);
 
@@ -237,7 +237,7 @@ pub fn ve_fma_operand_three_regs_and_rf(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// `Reg0` and the RF branch guard the same elements, so the output names the winner. Slot order is
@@ -245,9 +245,9 @@ pub fn ve_fma_operand_three_regs_and_rf(
 #[device(chip = 1)]
 pub fn ve_fma_operand_reg0_over_rf(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![FP, FA, FT]>,
-    scale: &HbmTensor<f32, Chip, m![FP, FT]>,
-) -> HbmTensor<f32, Chip, m![FP, FA, FT]> {
+    input: &DramTensor<f32, Chip, m![FP, FA, FT]>,
+    scale: &DramTensor<f32, Chip, m![FP, FT]>,
+) -> DramTensor<f32, Chip, m![FP, FA, FT]> {
     let input_dm = input.to_dm::<Cluster, m![FP], m![FA, FT]>(&mut device.tdma);
     let scale_vrf = scale_to_vrf(device, scale);
 
@@ -261,5 +261,5 @@ pub fn ve_fma_operand_reg0_over_rf(
         .commit_trim::<m![FT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }

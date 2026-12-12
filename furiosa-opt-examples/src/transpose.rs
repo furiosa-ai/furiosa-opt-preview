@@ -11,13 +11,13 @@ axes![P = 64, A = 8, B = 16, C = 32, D = 4, E = 8, F = 2, A4 = 16, B4 = 32];
 #[device(chip = 1)]
 pub fn transpose_simple(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![A, B, C]>,
-) -> HbmTensor<f32, Chip, m![C, A, B]> {
+    input: &DramTensor<f32, Chip, m![A, B, C]>,
+) -> DramTensor<f32, Chip, m![C, A, B]> {
     // transpose: [A, B, C] -> [A, C, B]
-    let intermediate: HbmTensor<f32, Chip, m![A, C, B]> = input.to_hbm(&mut device.tdma);
+    let intermediate: DramTensor<f32, Chip, m![A, C, B]> = input.to_dram(&mut device.tdma);
 
     // transpose: [A, C, B] -> [C, A, B]
-    intermediate.to_hbm(&mut device.tdma)
+    intermediate.to_dram(&mut device.tdma)
 }
 
 /// Transposes an i8 tensor from `[P, A, B]` to `[P, B, A]` with the TU
@@ -33,8 +33,8 @@ pub fn transpose_simple(
 #[device(chip = 1, pe = 1)]
 pub fn transpose_i8_tu(
     device: &mut Device,
-    input: &HbmTensor<i8, Chip, m![P, A, B]>,
-) -> HbmTensor<i8, Chip, m![P, B, A]> {
+    input: &DramTensor<i8, Chip, m![P, A, B]>,
+) -> DramTensor<i8, Chip, m![P, B, A]> {
     let input_dm: DmTensor<i8, Chip, Cluster, m![P], m![A, B]> = input.to_dm(&mut device.tdma);
 
     let output_dm: DmTensor<i8, Chip, Cluster, m![P], m![B, A]> = device
@@ -46,15 +46,15 @@ pub fn transpose_i8_tu(
         .commit_trim::<m![A]>()
         .commit();
 
-    output_dm.to_hbm(&mut device.tdma)
+    output_dm.to_dram(&mut device.tdma)
 }
 
 /// Transposes an i16 tensor with doubled input packing.
 #[device(chip = 1, pe = 1)]
 pub fn transpose_i16_tu(
     device: &mut Device,
-    input: &HbmTensor<i16, Chip, m![P, D, B]>,
-) -> HbmTensor<i16, Chip, m![P, B, D]> {
+    input: &DramTensor<i16, Chip, m![P, D, B]>,
+) -> DramTensor<i16, Chip, m![P, B, D]> {
     let input_dm: DmTensor<i16, Chip, Cluster, m![P], m![D, B]> = input.to_dm(&mut device.tdma);
 
     let output_dm: DmTensor<i16, Chip, Cluster, m![P], m![B, D]> = device
@@ -66,7 +66,7 @@ pub fn transpose_i16_tu(
         .commit_trim::<m![D]>()
         .commit();
 
-    output_dm.to_hbm(&mut device.tdma)
+    output_dm.to_dram(&mut device.tdma)
 }
 
 /// Transposes an `i4` tensor from `[P, A4, B4]` to `[P, B4, A4]`, with the
@@ -74,8 +74,8 @@ pub fn transpose_i16_tu(
 #[device(chip = 1, pe = 1)]
 pub fn transpose_i4_tu(
     device: &mut Device,
-    input: &HbmTensor<i4, Chip, m![P, A4, B4]>,
-) -> HbmTensor<i4, Chip, m![P, B4, A4]> {
+    input: &DramTensor<i4, Chip, m![P, A4, B4]>,
+) -> DramTensor<i4, Chip, m![P, B4, A4]> {
     let input_dm: DmTensor<i4, Chip, Cluster, m![P], m![A4, B4]> = input.to_dm(&mut device.tdma);
 
     let output_dm: DmTensor<i4, Chip, Cluster, m![P], m![B4, A4]> = device
@@ -87,7 +87,7 @@ pub fn transpose_i4_tu(
         .commit_trim::<m![A4]>()
         .commit();
 
-    output_dm.to_hbm(&mut device.tdma)
+    output_dm.to_dram(&mut device.tdma)
 }
 
 /// Transposes an `f32` tensor from `[P, F, E]` to `[P, E, F]` and commits it as `bf16`.
@@ -98,8 +98,8 @@ pub fn transpose_i4_tu(
 #[device(chip = 1, pe = 1)]
 pub fn transpose_f32_commit_cast_tu(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![P, F, E]>,
-) -> HbmTensor<bf16, Chip, m![P, E, F]> {
+    input: &DramTensor<f32, Chip, m![P, F, E]>,
+) -> DramTensor<bf16, Chip, m![P, E, F]> {
     let input_dm: DmTensor<f32, Chip, Cluster, m![P], m![F, E]> = input.to_dm(&mut device.tdma);
 
     // A converting commit reads at least 16 B per packet, so the two-row packet keeps its padding.
@@ -113,5 +113,5 @@ pub fn transpose_f32_commit_cast_tu(
         .commit_cast::<bf16>()
         .commit();
 
-    output_dm.to_hbm(&mut device.tdma)
+    output_dm.to_dram(&mut device.tdma)
 }

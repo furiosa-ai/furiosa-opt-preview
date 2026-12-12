@@ -1,6 +1,6 @@
 [package]
 name = "furiosa-opt-abi"
-version = "0.10.0+gc28ce35e"
+version = "0.10.0+gbcb0a662"
 edition = "2024"
 license = "Apache-2.0"
 description = "ABI contracts shared by the Furiosa Opt host and device runtimes."

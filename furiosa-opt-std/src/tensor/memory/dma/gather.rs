@@ -1,4 +1,4 @@
-//! Builds deferred HBM gathers by declaring the payload, index domain, and output placement.
+//! Builds deferred DRAM gathers by declaring the payload, index domain, and output placement.
 //!
 //! A `GatherPlan` carries its stage in a type parameter, so the type checker enforces the order
 //! the steps run in. Each block below lists every outgoing edge from that stage. The set is
@@ -7,11 +7,11 @@
 //! # Stage graph
 //!
 //! ```text
-//! HbmTensor
+//! DramTensor
 //!     └── gather::<IndexedAxis, Payload>  →  Begin
 //!
 //! Begin
-//!     ├── by_byte_offsets::<Domain>       →  IndexedByteOffsets   (index in HBM)
+//!     ├── by_byte_offsets::<Domain>       →  IndexedByteOffsets   (index in DRAM)
 //!     └── by_positions::<Domain>          →  IndexedPositions     (index in SPM)
 //!
 //! IndexedByteOffsets
@@ -64,7 +64,7 @@ pub struct GatherPlan<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, Stag
 where
     Stage: GatherStage<B>,
 {
-    table: &'l HbmTensor<D, Chip, TableAxes, B>,
+    table: &'l DramTensor<D, Chip, TableAxes, B>,
     /// The checked payload and indexed-axis stride.
     payload: GatherPayload,
     index: Stage::IndexTensor<'l>,
@@ -96,7 +96,7 @@ mod sealed {
 #[derive(Debug)]
 pub struct Begin;
 
-/// Byte offsets held in HBM have been supplied; the index's own mapping is the domain.
+/// Byte offsets held in DRAM have been supplied; the index's own mapping is the domain.
 #[primitive(IndexedByteOffsets)]
 #[doc(hidden)]
 #[derive(Debug)]
@@ -130,7 +130,7 @@ impl<B: Backend> GatherStage<B> for Begin {
 }
 
 impl<Chip: M, Domain: M, B: Backend> GatherStage<B> for IndexedByteOffsets<Chip, Domain> {
-    type IndexTensor<'l> = GatherIndexTensor<HbmTensorView<'l, i32, Chip, Domain, B>>;
+    type IndexTensor<'l> = GatherIndexTensor<DramTensorView<'l, i32, Chip, Domain, B>>;
     type Prefix = ();
 }
 
@@ -166,7 +166,7 @@ pub trait IndexSource<B: Backend> {
     /// The mapping of the index values.
     type Axes: M;
 
-    /// Reads the index, from HBM when it lives there.
+    /// Reads the index, from DRAM when it lives there.
     fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<i32, Self::Axes, B>;
 }
 
@@ -178,11 +178,11 @@ impl<Axes: M, B: Backend> IndexSource<B> for Tensor<i32, Axes, B> {
     }
 }
 
-impl<Chip: M, Element: M, B: Backend> IndexSource<B> for HbmTensorView<'_, i32, Chip, Element, B> {
+impl<Chip: M, Element: M, B: Backend> IndexSource<B> for DramTensorView<'_, i32, Chip, Element, B> {
     type Axes = Pair<Chip, Element>;
 
     fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<i32, Pair<Chip, Element>, B> {
-        HbmTensorView::read(self, dma, |view| view.read())
+        DramTensorView::read(self, dma, |view| view.read())
     }
 }
 
@@ -192,10 +192,10 @@ pub struct RuntimePrefix {
     valid_length: i32,
 }
 
-impl<D: Scalar, Chip: M, TableAxes: M, B: Backend> HbmTensor<D, Chip, TableAxes, B> {
+impl<D: Scalar, Chip: M, TableAxes: M, B: Backend> DramTensor<D, Chip, TableAxes, B> {
     /// Starts a gather that replaces `IndexedAxis`, reading `Payload` per index entry.
     /// `Payload` includes any padding left after removing the indexed axis.
-    #[primitive(HbmTensor::gather)]
+    #[primitive(DramTensor::gather)]
     pub fn gather<IndexedAxis: M, Payload: M>(&self) -> GatherPlan<'_, D, Chip, TableAxes, IndexedAxis, Begin, B> {
         let payload = validate_gather_payload(&TableAxes::to_value(), &IndexedAxis::to_value(), &Payload::to_value())
             .unwrap_or_else(|error| panic!("{error}"));
@@ -218,7 +218,7 @@ pub trait GatherByteOffsets<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M
     #[furiosa_opt::primitive = "GatherPlan::by_byte_offsets"]
     fn by_byte_offsets<Domain: M>(
         self,
-        index: &'l HbmTensor<i32, IdxChip, Domain, B>,
+        index: &'l DramTensor<i32, IdxChip, Domain, B>,
     ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B>;
 }
 
@@ -229,7 +229,7 @@ impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, B: Backen
     #[furiosa_opt::primitive = "GatherPlan::by_byte_offsets"]
     fn by_byte_offsets<Domain: M>(
         self,
-        index: &'l HbmTensor<i32, IdxChip, Domain, B>,
+        index: &'l DramTensor<i32, IdxChip, Domain, B>,
     ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B> {
         validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
         let unit = IndexUnit::Bytes(indexed_axis_stride::<D>(&self.payload));
@@ -551,7 +551,7 @@ mod tests {
             }])
             .unwrap(),
         );
-        let table = HbmTensor::<i32, m![1], m![W, V], B>::from_value(&tdma, &Tensor::from_vec(table_buf));
+        let table = DramTensor::<i32, m![1], m![W, V], B>::from_value(&tdma, &Tensor::from_vec(table_buf));
         let index: SpmTensor<i32, m![1], m![1], DummyPe, m![K], B> = index_dm.to_spm(&mut tdma);
 
         let output: DmTensor<i32, m![1], m![1], Slice, m![K % 2, V], B> = table
@@ -567,18 +567,19 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    /// A deferred gather reads aliased HBM indices when its DMA executes.
+    /// A deferred gather reads aliased DRAM indices when its DMA executes.
     #[test]
     fn gathers_current_indices() {
         axes![W = 2, V = 2, K = 128];
         let mut device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
-        let table = HbmTensor::<i32, m![1], m![W, V], Cpu>::from_value(&device.tdma, &Tensor::from_vec([0, 1, 10, 11]));
-        let index = HbmTensor::<i32, m![1], m![K], Cpu>::from_value(
+        let table =
+            DramTensor::<i32, m![1], m![W, V], Cpu>::from_value(&device.tdma, &Tensor::from_vec([0, 1, 10, 11]));
+        let index = DramTensor::<i32, m![1], m![K], Cpu>::from_value(
             &device.tdma,
             &Tensor::from_vec(std::iter::repeat_n(0, K::SIZE)),
         );
         let mut alias =
-            HbmTensor::<i32, m![1], m![K], Cpu>::try_from(crate::HbmBuffer(index.buffer.alias(..).unwrap())).unwrap();
+            DramTensor::<i32, m![1], m![K], Cpu>::try_from(crate::DramBuffer(index.buffer.alias(..).unwrap())).unwrap();
         let plan = table.gather::<m![W], m![V]>().by_byte_offsets::<m![K]>(&index);
         alias.store(&device.tdma, &Tensor::from_vec(std::iter::repeat_n(8, K::SIZE)));
 

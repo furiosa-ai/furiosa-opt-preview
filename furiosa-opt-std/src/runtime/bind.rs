@@ -6,9 +6,9 @@ use furiosa_mapping::M;
 use crate::Error;
 use crate::backend::{Backend, Runtime};
 use crate::context::{Dma, DmaContext, Tu, TuContext};
-use crate::runtime::{CurrentBackend, Device, HbmBufferSlice, Region};
+use crate::runtime::{CurrentBackend, Device, DramBufferSlice, Region};
 use crate::scalar::{RuntimeScalar, Scalar};
-use crate::tensor::memory::{AllChips, DmTensor, HbmScalar, HbmTensor, HbmTensorView, HbmTensorViewMut};
+use crate::tensor::memory::{AllChips, DmTensor, DramScalar, DramTensor, DramTensorView, DramTensorViewMut};
 
 pub use furiosa_opt_rt::Access;
 
@@ -24,9 +24,9 @@ pub trait DeviceSend<B: Runtime = CurrentBackend> {
 
 /// What a value's device memory goes to, one slice at a time: a callback, so a nested value names
 /// no iterator type of its own and binding holds no list of its slices.
-pub type Bind<'a, 'b, B = CurrentBackend> = dyn FnMut(HbmBufferSlice<'a, B>, Access) -> Result<(), Error> + 'b;
+pub type Bind<'a, 'b, B = CurrentBackend> = dyn FnMut(DramBufferSlice<'a, B>, Access) -> Result<(), Error> + 'b;
 
-/// A device function's return value: `()`, an [`HbmTensor`], or a tuple of them.
+/// A device function's return value: `()`, a [`DramTensor`], or a tuple of them.
 pub trait DeviceOutput<B: Runtime = CurrentBackend>: DeviceSend<B> + sealed::Sealed {
     /// New memory on `device` for every tensor of the value.
     #[doc(hidden)]
@@ -47,9 +47,9 @@ impl<B: Backend> DeviceOutput<B> for () {
     }
 }
 
-impl<D: Scalar, Chip: M, Element: M, B: Backend> sealed::Sealed for HbmTensor<D, Chip, Element, B> {}
+impl<D: Scalar, Chip: M, Element: M, B: Backend> sealed::Sealed for DramTensor<D, Chip, Element, B> {}
 
-impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceOutput<B> for HbmTensor<D, Chip, Element, B> {
+impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceOutput<B> for DramTensor<D, Chip, Element, B> {
     /// A function may write what it returns from another chip, so a return takes shared DRAM.
     fn alloc(device: &Device<B>) -> Result<Self, Error> {
         Self::alloc_in(device.pdma.device(), crate::runtime::Kind::DramShared)
@@ -83,7 +83,7 @@ pub(crate) fn launch_memory<'a, B: Backend>(
     output: &'a impl DeviceOutput<B>,
     bind: &mut Bind<'a, '_, B>,
 ) -> Result<(), Error> {
-    let mut whole = |slice: HbmBufferSlice<'a, B>, access| {
+    let mut whole = |slice: DramBufferSlice<'a, B>, access| {
         if slice.region.chips != Region::whole(slice.buffer).chips {
             return Err(Error::Invalid("a launch argument must span every chip of its buffer"));
         }
@@ -93,13 +93,13 @@ pub(crate) fn launch_memory<'a, B: Backend>(
     output.arguments(Access::Write, &mut whole)
 }
 
-impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceSend<B> for HbmTensor<D, Chip, Element, B> {
+impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceSend<B> for DramTensor<D, Chip, Element, B> {
     fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_, B>) -> Result<(), Error> {
         bind(self.memory(), access)
     }
 }
 
-impl<D: RuntimeScalar, B: Backend> DeviceSend<B> for HbmScalar<D, B> {
+impl<D: RuntimeScalar, B: Backend> DeviceSend<B> for DramScalar<D, B> {
     fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_, B>) -> Result<(), Error> {
         bind(self.memory(), access)
     }
@@ -109,18 +109,20 @@ impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DeviceSen
     for DmTensor<D, Chip, Cluster, Slice, Element, B>
 {
     fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_, B>) -> Result<(), Error> {
-        bind(HbmBufferSlice::whole(self.owner().ok_or(Error::Unplaced)?), access)
+        bind(DramBufferSlice::whole(self.owner().ok_or(Error::Unplaced)?), access)
     }
 }
 
 /// A shared view only reads, whatever access it is given.
-impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceSend<B> for HbmTensorView<'_, D, Chip, Element, B, AllChips> {
+impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceSend<B> for DramTensorView<'_, D, Chip, Element, B, AllChips> {
     fn arguments<'a>(&'a self, _: Access, bind: &mut Bind<'a, '_, B>) -> Result<(), Error> {
         bind(self.memory(), Access::Read)
     }
 }
 
-impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceSend<B> for HbmTensorViewMut<'_, D, Chip, Element, B, AllChips> {
+impl<D: Scalar, Chip: M, Element: M, B: Backend> DeviceSend<B>
+    for DramTensorViewMut<'_, D, Chip, Element, B, AllChips>
+{
     fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_, B>) -> Result<(), Error> {
         bind(self.memory(), access)
     }
@@ -198,10 +200,10 @@ impl_device_send_tuple!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{HbmBuffer, Topology};
+    use crate::runtime::{DramBuffer, Topology};
 
     /// One buffer, every chip of it.
-    struct Value(HbmBuffer);
+    struct Value(DramBuffer);
 
     impl DeviceSend for Value {
         fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_>) -> Result<(), Error> {
@@ -214,7 +216,7 @@ mod tests {
     #[cfg(not(backend = "npu"))]
     fn references_lower_access() {
         let device = Device::new(Topology { chips: 1, pes: 8 }).unwrap();
-        let value = || Value(HbmBuffer::alloc(&device, 1).unwrap());
+        let value = || Value(DramBuffer::alloc(&device, 1).unwrap());
         let (shared, mut exclusive, owned, mut last) = (value(), value(), value(), value());
         let mut nested = &mut exclusive;
         let arguments = (&shared, &mut nested, owned, &&mut last);

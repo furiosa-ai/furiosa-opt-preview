@@ -9,9 +9,9 @@ type Cluster = m![1 # 2];
 pub(crate) fn forward(
     device: &mut Device,
     input: DmTensor<bf16, Chip, Cluster, SliceP4, m![H]>,
-    up_weight: &HbmTensor<bf16, Chip, m![L, H]>,
-    gate_weight: &HbmTensor<bf16, Chip, m![L, H]>,
-    down_weight: &HbmTensor<bf16, Chip, m![H, L]>,
+    up_weight: &DramTensor<bf16, Chip, m![L, H]>,
+    gate_weight: &DramTensor<bf16, Chip, m![L, H]>,
+    down_weight: &DramTensor<bf16, Chip, m![H, L]>,
 ) -> DmTensor<bf16, Chip, Cluster, SliceP4, m![H]> {
     type SliceUG = m![L / 24, 1 # 2];
 

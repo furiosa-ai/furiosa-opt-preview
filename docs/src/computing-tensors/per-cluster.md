@@ -24,7 +24,7 @@ Per-cluster engine control will be reached through it.
 
 `SpmScalar` represents one value per active cluster on each chip, as described in [Spatial and Temporal Dimensions](../mapping-tensors/spatial-temporal-dimensions.md#spatial-dimensions).
 A plain scalar of type `D` can be captured by the closure and has the same value across all chips and clusters.
-Tensor access must go through `args`; HBM and DM tensors are not supported as arguments.
+Tensor access must go through `args`; DRAM and DM tensors are not supported as arguments.
 
 The value the body returns is collected across chips and clusters.
 The destination type names the `Chip` and `Cluster` mappings of each collected scalar.

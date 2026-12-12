@@ -11,10 +11,10 @@ pub type Lane = m![J % 8];
 #[device(chip = 1)]
 pub fn gemm_kernel(
     device: &mut Device,
-    a: &HbmTensor<bf16, Chip, m![I, K]>,
-    b: &HbmTensor<bf16, Chip, m![J, K]>,
-) -> HbmTensor<bf16, Chip, m![I, J]> {
-    // Move data from HBM to DM
+    a: &DramTensor<bf16, Chip, m![I, K]>,
+    b: &DramTensor<bf16, Chip, m![J, K]>,
+) -> DramTensor<bf16, Chip, m![I, J]> {
+    // Move data from DRAM to DM
     let a: DmTensor<bf16, Chip, Cluster, Slice, m![I % 32, K]> = a.to_dm(&mut device.tdma);
     let b: DmTensor<bf16, Chip, Cluster, Slice, m![J % 32, K]> = b.to_dm(&mut device.tdma);
 
@@ -47,6 +47,6 @@ pub fn gemm_kernel(
         .commit_trim::<m![J % 8]>()
         .commit();
 
-    // Transfer result to HBM
-    result.to_hbm(&mut device.tdma)
+    // Transfer result to DRAM
+    result.to_dram(&mut device.tdma)
 }

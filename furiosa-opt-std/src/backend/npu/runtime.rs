@@ -8,8 +8,8 @@ use super::registry;
 use crate::Error;
 use crate::backend::{Allocation, Runtime};
 use crate::runtime::{
-    Access, DeviceOutput, DeviceSend, HbmBufferSlice, HbmBufferSliceMut, HostBufferSlice, HostBufferSliceMut, Launched,
-    Placement, Region, Submitted, Topology, Usage, launch_memory,
+    Access, DeviceOutput, DeviceSend, DramBufferSlice, DramBufferSliceMut, HostBufferSlice, HostBufferSliceMut,
+    Launched, Placement, Region, Submitted, Topology, Usage, launch_memory,
 };
 
 impl Runtime for Npu {
@@ -46,7 +46,7 @@ impl Runtime for Npu {
 
     async fn write<'a>(
         device: &Self::Device,
-        pairs: Vec<(HostBufferSlice<'a>, HbmBufferSliceMut<'a, Self>)>,
+        pairs: Vec<(HostBufferSlice<'a>, DramBufferSliceMut<'a, Self>)>,
     ) -> Result<(), Error> {
         let mut pieces = Vec::with_capacity(pairs.len());
         for (host, to) in pairs {
@@ -61,7 +61,7 @@ impl Runtime for Npu {
 
     async fn read<'a>(
         device: &Self::Device,
-        pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
+        pairs: Vec<(DramBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
     ) -> Result<(), Error> {
         let mut pieces = Vec::with_capacity(pairs.len());
         for (from, host) in pairs {

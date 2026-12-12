@@ -115,8 +115,8 @@ In this schedule, the next preload starts when the current contraction ends.
 # #[tokio::main]
 # async fn main() -> Result<(), Error> {
 # let mut device = Device::new(rolled.topology())?;
-# let activation = HbmTensor::<bf16, m![1], m![Tok, Red]>::new();
-# let weight = HbmTensor::<bf16, m![1], m![Group, Out, Red]>::new();
+# let activation = DramTensor::<bf16, m![1], m![Tok, Red]>::new();
+# let weight = DramTensor::<bf16, m![1], m![Group, Out, Red]>::new();
 # let _output = launch(rolled, (&mut device, &activation, &weight)).await?;
 #
 #     Ok(())
@@ -142,8 +142,8 @@ The first contraction starts while the second preload is still running.
 # #[tokio::main]
 # async fn main() -> Result<(), Error> {
 # let mut device = Device::new(software_pipelined.topology())?;
-# let activation = HbmTensor::<bf16, m![1], m![Tok, Red]>::new();
-# let weight = HbmTensor::<bf16, m![1], m![Group, Out, Red]>::new();
+# let activation = DramTensor::<bf16, m![1], m![Tok, Red]>::new();
+# let weight = DramTensor::<bf16, m![1], m![Group, Out, Red]>::new();
 # let _output = launch(software_pipelined, (&mut device, &activation, &weight)).await?;
 #
 #     Ok(())
@@ -169,8 +169,8 @@ In the resulting fixed schedule, each contraction except the last starts alongsi
 # #[tokio::main]
 # async fn main() -> Result<(), Error> {
 # let mut device = Device::new(unrolled.topology())?;
-# let activation = HbmTensor::<bf16, m![1], m![Tok, Red]>::new();
-# let weight = HbmTensor::<bf16, m![1], m![Group, Out, Red]>::new();
+# let activation = DramTensor::<bf16, m![1], m![Tok, Red]>::new();
+# let weight = DramTensor::<bf16, m![1], m![Group, Out, Red]>::new();
 # let _output = launch(unrolled, (&mut device, &activation, &weight)).await?;
 #
 #     Ok(())

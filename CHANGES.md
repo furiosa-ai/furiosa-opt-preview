@@ -29,6 +29,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- The device-memory tensor is named after DRAM instead of HBM. `HbmTensor`, `HbmTensorView`,
+  `HbmTensorViewMut`, and `HbmScalar` become `DramTensor`, `DramTensorView`, `DramTensorViewMut`,
+  and `DramScalar`. `HbmBuffer`, `HbmBufferSlice`, and `HbmBufferSliceMut` become `DramBuffer`,
+  `DramBufferSlice`, and `DramBufferSliceMut`. `to_hbm`, `to_hbm_view`, `hbm_chip_shuffle`, and
+  `hbm_cluster_shuffle` become `to_dram`, `to_dram_view`, `dram_chip_shuffle`, and
+  `dram_cluster_shuffle`.
 - `Cmp::LessUnsigned` and `Cmp::GreaterUnsigned` become `Cmp::LessAbs` and `Cmp::GreaterAbs`.
 - `VectorBranchTensor` becomes `VectorTagTensor`, named after the Vector Engine's tag stage
   (`vector_intra_slice_tag`) that returns it.
@@ -75,9 +81,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   is dropped or kept in part. The output names the kept positions with the stream's own axes or
   renames them with new ones when the input holds no padding. It fills every output packet, so the stream goes wherever a
   `FixedPackets` stream does.
-- `HbmTensorView::unpad` drops an outermost padding factor, as `DmTensorView::unpad` does:
+- `DramTensorView::unpad` drops an outermost padding factor, as `DmTensorView::unpad` does:
   `tile::<m![L], 1, m![L = 1 # 4, A]>(at).unpad::<m![A]>()` is one layer of a layer-major stack,
-  at a compile-time or run-time `at`. A reshape of a tiled HBM view, which keeps the volume, now
+  at a compile-time or run-time `at`. A reshape of a tiled DRAM view, which keeps the volume, now
   compiles on the device too.
 - `DmTensorView::asymmetric_chip_slice` and `DmTensorView::asymmetric_cluster_slice` select from a
   view as the owned tensor's methods do. The view must start at its tensor's offset 0.
@@ -111,10 +117,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `SpmTensor::reshape` consumes the tensor and reuses its allocation under another mapping.
   It is unsafe: the old and new mappings must preserve each dimension's size and physical element
   order. Use a DMA conversion when the change requires moving data.
-- Direct Tensor DMA supports HBM to SPM, SPM to HBM, and SPM to SPM copies and redistribution
-  through `to_spm` and `to_hbm`. `SpmTensor::view()` and `view_mut()` provide borrowed DMA regions.
-  Borrowed regions also add `HbmTensorView::to_hbm`, `SpmTensorView::{to_dm,to_dm_view}`, and
-  `DmTensorView::{to_hbm,to_dm,to_spm_view}`. SPM view `tile` and `pe_tile` currently run on the
+- Direct Tensor DMA supports DRAM to SPM, SPM to DRAM, and SPM to SPM copies and redistribution
+  through `to_spm` and `to_dram`. `SpmTensor::view()` and `view_mut()` provide borrowed DMA regions.
+  Borrowed regions also add `DramTensorView::to_dram`, `SpmTensorView::{to_dm,to_dm_view}`, and
+  `DmTensorView::{to_dram,to_dm,to_spm_view}`. SPM view `tile` and `pe_tile` currently run on the
   host only; device compilation is not yet supported.
 - `Device::num_chip()` and `num_cluster()` report the opened device's chip count and number of
   clusters per chip. `per_cluster` uses these counts for its host iteration bounds.
@@ -128,8 +134,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `slice_tile()` on a DM view compiles for the device: `commit_view` into a mutable Slice tile
   writes only the tile's slices. Only the constant start index `0` is supported yet; the CPU
   backend panics on any other.
-- `device.pdma.to_host(pairs)` copies a batch of HBM slices into host bytes in one runtime read, on
-  the terms of `to_hbm(pairs)`; `HostBufferSliceMut::split_at` divides one host buffer among its
+- `device.pdma.to_host(pairs)` copies a batch of DRAM slices into host bytes in one runtime read, on
+  the terms of `to_dram(pairs)`; `HostBufferSliceMut::split_at` divides one host buffer among its
   pairs.
 - A device function may build a local enum, such as `Option`, pass it to a helper and `match` or
   `if let` it: the variant is known at compile time, so the match selects its arm. A runtime branch

@@ -37,7 +37,7 @@ pub struct IndexPaddingError {
 /// Where an indirect index lives, which is also the domain its entries key.
 #[derive(Debug, Clone, Copy)]
 pub enum IndexMapping<'a> {
-    /// Byte offsets held in an HBM tensor, whose element mapping is the index domain.
+    /// Byte offsets held in a DRAM tensor, whose element mapping is the index domain.
     ByteOffsets(&'a Mapping),
     /// Unscaled positions held in an SPM tensor, whose live axes are the index domain.
     SpmPositions(SpmPlacement<'a>),

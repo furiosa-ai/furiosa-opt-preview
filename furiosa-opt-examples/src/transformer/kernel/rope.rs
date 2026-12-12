@@ -10,10 +10,10 @@ pub(crate) fn apply_rope(
     device: &mut Device,
     q: &DmTensor<bf16, Chip, Cluster, SliceN32, m![G, D]>,
     k: &DmTensor<bf16, Chip, Cluster, SliceN32, m![D]>,
-    kv_offset: &HbmTensor<i32, Chip, m![1]>,
-    cos: &HbmTensor<bf16, Chip, m![D]>,
-    sin: &HbmTensor<bf16, Chip, m![D]>,
-    k_cache: &mut HbmTensor<bf16, Chip, m![T, N, D]>,
+    kv_offset: &DramTensor<i32, Chip, m![1]>,
+    cos: &DramTensor<bf16, Chip, m![D]>,
+    sin: &DramTensor<bf16, Chip, m![D]>,
+    k_cache: &mut DramTensor<bf16, Chip, m![T, N, D]>,
 ) -> DmTensor<bf16, Chip, Cluster, SliceN32, m![G, D]> {
     let cos: DmTensor<bf16, Chip, Cluster, SliceN32, m![D]> = cos.to_dm(&mut device.tdma);
     let sin: DmTensor<bf16, Chip, Cluster, SliceN32, m![D]> = sin.to_dm(&mut device.tdma);

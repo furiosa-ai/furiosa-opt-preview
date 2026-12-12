@@ -15,9 +15,9 @@ type PlacedPE = m![G / 128];
 #[device(chip = 1)]
 pub fn invalid_gather_index_across_pes(
     device: &mut Device,
-    table: &HbmTensor<bf16, Chip, m![K, D]>,
-    index: &HbmTensor<i32, Chip, m![G]>,
-) -> HbmTensor<bf16, Chip, m![G, D]> {
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
     let index_dm: DmTensor<i32, Chip, BroadcastCluster, m![G / 2], m![G % 2]> = index.to_dm(&mut device.tdma);
     let index_spm: SpmTensor<i32, Chip, BroadcastCluster, PlacedPE, m![G % 128]> = index_dm.to_spm(&mut device.tdma);
     let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, D]> = table
@@ -25,7 +25,7 @@ pub fn invalid_gather_index_across_pes(
         .by_positions::<m![G % 128]>(&index_spm)
         .to_dm::<PaddedCluster, m![G / 2], m![G % 2, D]>(&mut device.tdma);
 
-    values_dm.to_hbm(&mut device.tdma)
+    values_dm.to_dram(&mut device.tdma)
 }
 
 /// Rejects an index distributed over chips of its own, which names rows the table holds on
@@ -33,13 +33,13 @@ pub fn invalid_gather_index_across_pes(
 #[device(chip = 2)]
 pub fn invalid_gather_index_on_other_chips(
     device: &mut Device,
-    table: &HbmTensor<bf16, m![SC], m![K, D]>,
-    index: &HbmTensor<i32, m![SI], m![G]>,
-) -> HbmTensor<bf16, m![SC], m![G, D]> {
+    table: &DramTensor<bf16, m![SC], m![K, D]>,
+    index: &DramTensor<i32, m![SI], m![G]>,
+) -> DramTensor<bf16, m![SC], m![G, D]> {
     let values: DmTensor<bf16, m![SC], PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
         .by_byte_offsets::<m![G]>(index)
         .to_dm(&mut device.tdma);
 
-    values.to_hbm(&mut device.tdma)
+    values.to_dram(&mut device.tdma)
 }

@@ -1,4 +1,4 @@
-//! Builds deferred HBM scatters by declaring the indexed axis, payload, and index domain.
+//! Builds deferred DRAM scatters by declaring the indexed axis, payload, and index domain.
 //!
 //! A `ScatterPlan` carries its stage in a type parameter, the same shape as [`super::gather`].
 //! Each block below lists every outgoing edge from that stage. The set is normative: it must equal
@@ -7,11 +7,11 @@
 //! # Stage graph
 //!
 //! ```text
-//! HbmTensorViewMut
+//! DramTensorViewMut
 //!     └── scatter::<IndexedAxis, Payload>  →  Begin
 //!
 //! Begin
-//!     ├── by_byte_offsets::<Domain>        →  WithByteOffsets   (index in HBM)
+//!     ├── by_byte_offsets::<Domain>        →  WithByteOffsets   (index in DRAM)
 //!     └── by_positions::<Domain>           →  WithPositions     (index in SPM)
 //!
 //! WithByteOffsets, WithPositions           (every IndexedScatter stage)
@@ -20,7 +20,7 @@
 //! ```
 //!
 //! `Begin` is [`super::gather`]'s: an index is supplied once, and nothing returns to that stage.
-//! A scatter has no prefix step. It reads DM and writes HBM, and takes no DM destination, so
+//! A scatter has no prefix step. It reads DM and writes DRAM, and takes no DM destination, so
 //! [`super::layout`]'s DM write rule does not apply to it.
 
 use super::gather::{Begin, IndexSource};
@@ -58,7 +58,7 @@ pub struct ScatterPlan<
     Stage: ScatterStage<B>,
 {
     /// Written by device DMA alone, so it need not span every chip.
-    destination: HbmTensorViewMut<'d, D, Chip, DstElement, B, SomeChips>,
+    destination: DramTensorViewMut<'d, D, Chip, DstElement, B, SomeChips>,
     /// The destination payload and indexed-axis stride.
     payload: ScatterPayload,
     index: Stage::IndexTensor<'d>,
@@ -84,7 +84,7 @@ pub trait IndexedScatter<B: Backend>: ScatterStage<B> {
 #[derive(Debug)]
 pub struct WithPositions<IdxAxes, Domain>(PhantomData<(IdxAxes, Domain)>);
 
-/// Byte offsets held in HBM; the index's own mapping is the domain.
+/// Byte offsets held in DRAM; the index's own mapping is the domain.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct WithByteOffsets<IdxChip, Domain>(PhantomData<(IdxChip, Domain)>);
@@ -98,7 +98,7 @@ impl<IdxAxes: M, Domain: M, B: Backend> ScatterStage<B> for WithPositions<IdxAxe
 }
 
 impl<IdxChip: M, Domain: M, B: Backend> ScatterStage<B> for WithByteOffsets<IdxChip, Domain> {
-    type IndexTensor<'l> = ScatterIndexTensor<HbmTensorView<'l, i32, IdxChip, Domain, B>>;
+    type IndexTensor<'l> = ScatterIndexTensor<DramTensorView<'l, i32, IdxChip, Domain, B>>;
 }
 
 impl<IdxAxes: M, Domain: M, B: Backend> IndexedScatter<B> for WithPositions<IdxAxes, Domain> {
@@ -129,11 +129,11 @@ fn declared_domain<Domain: M>(index: IndexMapping<'_>) -> Mapping {
     domain
 }
 
-impl<'d, D: Scalar, Chip: M, DstElement: M, B: Backend, Chips> HbmTensorViewMut<'d, D, Chip, DstElement, B, Chips> {
+impl<'d, D: Scalar, Chip: M, DstElement: M, B: Backend, Chips> DramTensorViewMut<'d, D, Chip, DstElement, B, Chips> {
     /// Starts a scatter through `IndexedAxis`, writing `Payload` per index entry.
     /// `Payload` describes one update entry, including padding. Panics unless the view is at offset 0,
     /// a limit of today's lowering that a DMA from a tile's start can lift.
-    #[primitive(HbmTensorViewMut::scatter)]
+    #[primitive(DramTensorViewMut::scatter)]
     pub fn scatter<IndexedAxis: M, Payload: M>(
         self,
     ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Begin, B> {
@@ -142,7 +142,7 @@ impl<'d, D: Scalar, Chip: M, DstElement: M, B: Backend, Chips> HbmTensorViewMut<
             .unwrap_or_else(|error| panic!("{error}"));
         validate_scatter_payload(&Payload::to_value(), &payload).unwrap_or_else(|error| panic!("{error}"));
         ScatterPlan {
-            destination: HbmTensorViewMut {
+            destination: DramTensorViewMut {
                 inner: self.inner,
                 chips: PhantomData,
             },
@@ -308,7 +308,7 @@ pub trait ScatterByteOffsets<
     #[furiosa_opt::primitive = "ScatterPlan::by_byte_offsets"]
     fn by_byte_offsets<Domain: M>(
         self,
-        offsets: HbmTensorView<'i, i32, IdxChip, Domain, B>,
+        offsets: DramTensorView<'i, i32, IdxChip, Domain, B>,
     ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, WithByteOffsets<IdxChip, Domain>, B>;
 }
 
@@ -319,7 +319,7 @@ impl<'d, 'i: 'd, D: Scalar, Chip: M, DstElement: M, IndexedAxis: M, Payload: M, 
     #[furiosa_opt::primitive = "ScatterPlan::by_byte_offsets"]
     fn by_byte_offsets<Domain: M>(
         self,
-        offsets: HbmTensorView<'i, i32, IdxChip, Domain, B>,
+        offsets: DramTensorView<'i, i32, IdxChip, Domain, B>,
     ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, WithByteOffsets<IdxChip, Domain>, B> {
         validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
         let unit = IndexUnit::Bytes(indexed_axis_stride::<D>(&self.payload));
@@ -352,21 +352,21 @@ mod tests {
     use crate::backend::{Allocation, Cpu};
     use crate::runtime::{Device, Topology};
 
-    /// A deferred scatter reads aliased HBM indices when its DMA executes.
+    /// A deferred scatter reads aliased DRAM indices when its DMA executes.
     #[test]
     fn scatters_current_indices() {
         axes![W = 256, V = 2, K = 128];
         let mut device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
-        let mut table = HbmTensor::<i32, m![1], m![W, V], Cpu>::from_value(
+        let mut table = DramTensor::<i32, m![1], m![W, V], Cpu>::from_value(
             &device.tdma,
             &Tensor::from_vec(std::iter::repeat_n(-1, W::SIZE * V::SIZE)),
         );
-        let index = HbmTensor::<i32, m![1], m![K], Cpu>::from_value(
+        let index = DramTensor::<i32, m![1], m![K], Cpu>::from_value(
             &device.tdma,
             &Tensor::from_vec(std::iter::repeat_n(0, K::SIZE)),
         );
         let mut alias =
-            HbmTensor::<i32, m![1], m![K], Cpu>::try_from(crate::HbmBuffer(index.buffer.alias(..).unwrap())).unwrap();
+            DramTensor::<i32, m![1], m![K], Cpu>::try_from(crate::DramBuffer(index.buffer.alias(..).unwrap())).unwrap();
         let updates = DmTensor::<i32, m![1], m![1], m![K / 2], m![K % 2, V], Cpu>::from_parts(Tensor::from_vec(0..256));
         let plan = table
             .view_mut()

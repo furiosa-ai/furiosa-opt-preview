@@ -1,6 +1,6 @@
 //! Kernels for the `DmTensorViewMut::memset` fill op.
 //!
-//! Each kernel loads an HBM input into a 2-cluster DM region, overwrites the whole region with a
+//! Each kernel loads a DRAM input into a 2-cluster DM region, overwrites the whole region with a
 //! typed fill `value` via `dm.view_mut().memset(..)`, relayouts it (a DM->DM copy that reads the
 //! filled region), then writes it back. The input is fully overwritten, so the readback must be the
 //! fill value regardless of input: the signal that the fill ran. The relayout reading the
@@ -21,10 +21,10 @@ axes![
     B = 128  // in-slice payload per row
 ];
 
-/// HBM input: a plain `m![A, B]` region.
-type In<D> = HbmTensor<D, m![1], m![A, B]>;
-/// HBM output: the 2-cluster relayout shape `m![A / 2, A % 2, B]` (`dm_relayout`'s output shape).
-type Out<D> = HbmTensor<D, m![1], m![A / 2, A % 2, B]>;
+/// DRAM input: a plain `m![A, B]` region.
+type In<D> = DramTensor<D, m![1], m![A, B]>;
+/// DRAM output: the 2-cluster relayout shape `m![A / 2, A % 2, B]` (`dm_relayout`'s output shape).
+type Out<D> = DramTensor<D, m![1], m![A / 2, A % 2, B]>;
 /// 2-cluster DM region loaded straight from `In`.
 type Dm<D> = DmTensor<D, m![1], m![1 # 2], m![A], m![B]>;
 /// The relaid 2-cluster DM whose layout maps cleanly onto `Out`.
@@ -39,7 +39,7 @@ macro_rules! memset_kernel {
             let mut dm: Dm<$d> = input.to_dm(&mut device.tdma);
             dm.view_mut().memset($value, &mut device.sub);
             let relaid: Relaid<$d> = dm.to_dm(&mut device.tdma);
-            relaid.to_hbm(&mut device.tdma)
+            relaid.to_dram(&mut device.tdma)
         }
     };
 }

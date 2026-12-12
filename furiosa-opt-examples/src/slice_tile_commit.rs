@@ -10,9 +10,9 @@ axes![A = 8, B = 8, O = 8, E = 4];
 #[device(chip = 1, pe = 1)]
 pub fn add_one_in_a_slice_tile(
     device: &mut Device,
-    input: &HbmTensor<i32, m![1], m![A, B, O]>,
-    previous: &HbmTensor<i32, m![1], m![A, B, O]>,
-) -> HbmTensor<i32, m![1], m![A, B, O]> {
+    input: &DramTensor<i32, m![1], m![A, B, O]>,
+    previous: &DramTensor<i32, m![1], m![A, B, O]>,
+) -> DramTensor<i32, m![1], m![A, B, O]> {
     let source: DmTensor<i32, m![1], m![1], m![A, B], m![O]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, m![1], m![1], m![A, B], m![O]> = previous.to_dm(&mut device.tdma);
     let source = source.view().slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(0);
@@ -28,15 +28,15 @@ pub fn add_one_in_a_slice_tile(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit_view(destination);
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// Commits to a new tensor whose `B >= 4` slices are `Bottom` padding.
 #[device(chip = 1, pe = 1)]
 pub fn copy_into_bottom_padded_slices(
     device: &mut Device,
-    input: &HbmTensor<i32, m![1], m![A, B = 4, O]>,
-) -> HbmTensor<i32, m![1], m![A, B = 4, O]> {
+    input: &DramTensor<i32, m![1], m![A, B = 4, O]>,
+) -> DramTensor<i32, m![1], m![A, B = 4, O]> {
     let source: DmTensor<i32, m![1], m![1], m![A, B = 4 #{!} 8], m![O]> = input.to_dm(&mut device.tdma);
     let output: DmTensor<i32, m![1], m![1], m![A, B = 4 #{!} 8], m![O]> = device
         .main
@@ -45,7 +45,7 @@ pub fn copy_into_bottom_padded_slices(
         .collect::<m![1], m![O]>()
         .commit_trim::<m![O]>()
         .commit();
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// Adds one to the first half of every `B` row from a stream that holds every slice, and leaves the
@@ -54,9 +54,9 @@ pub fn copy_into_bottom_padded_slices(
 #[device(chip = 1, pe = 1)]
 pub fn add_one_from_a_whole_stream(
     device: &mut Device,
-    input: &HbmTensor<i32, m![1], m![A, B, O]>,
-    previous: &HbmTensor<i32, m![1], m![A, B, O]>,
-) -> HbmTensor<i32, m![1], m![A, B, O]> {
+    input: &DramTensor<i32, m![1], m![A, B, O]>,
+    previous: &DramTensor<i32, m![1], m![A, B, O]>,
+) -> DramTensor<i32, m![1], m![A, B, O]> {
     let source: DmTensor<i32, m![1], m![1], m![A, B], m![O]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, m![1], m![1], m![A, B], m![O]> = previous.to_dm(&mut device.tdma);
     let destination = output.view_mut().slice_tile::<m![B / 4], 1, m![A, B % 4 #{!} 8]>(0);
@@ -71,7 +71,7 @@ pub fn add_one_from_a_whole_stream(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit_view(destination);
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// Copies a stream that holds every slice into a tensor whose `B >= 4` slices are `Top` padding: the
@@ -79,8 +79,8 @@ pub fn add_one_from_a_whole_stream(
 #[device(chip = 1, pe = 1)]
 pub fn copy_a_whole_stream_into_top_padded_slices(
     device: &mut Device,
-    input: &HbmTensor<i32, m![1], m![A, B, O]>,
-) -> HbmTensor<i32, m![1], m![A, B = 4, O]> {
+    input: &DramTensor<i32, m![1], m![A, B, O]>,
+) -> DramTensor<i32, m![1], m![A, B = 4, O]> {
     let source: DmTensor<i32, m![1], m![1], m![A, B], m![O]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, m![1], m![1], m![A, B = 4 # 8], m![O]> = DmTensor::new();
     device
@@ -90,7 +90,7 @@ pub fn copy_a_whole_stream_into_top_padded_slices(
         .collect::<m![1], m![O]>()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// Copies the first half of every `B` row at a 4-PE device (1 cluster x 256 slices) and leaves the
@@ -98,9 +98,9 @@ pub fn copy_a_whole_stream_into_top_padded_slices(
 #[device(chip = 1, pe = 4)]
 pub fn copy_into_a_slice_tile_at_four_pes(
     device: &mut Device,
-    input: &HbmTensor<i32, m![1], m![E, A, B, O]>,
-    previous: &HbmTensor<i32, m![1], m![E, A, B, O]>,
-) -> HbmTensor<i32, m![1], m![E, A, B, O]> {
+    input: &DramTensor<i32, m![1], m![E, A, B, O]>,
+    previous: &DramTensor<i32, m![1], m![E, A, B, O]>,
+) -> DramTensor<i32, m![1], m![E, A, B, O]> {
     let source: DmTensor<i32, m![1], m![1], m![E, A, B], m![O]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, m![1], m![1], m![E, A, B], m![O]> = previous.to_dm(&mut device.tdma);
     let destination = output.view_mut().slice_tile::<m![B / 4], 1, m![E, A, B % 4 #{!} 8]>(0);
@@ -111,5 +111,5 @@ pub fn copy_into_a_slice_tile_at_four_pes(
         .collect::<m![1], m![O]>()
         .commit_trim::<m![O]>()
         .commit_view(destination);
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }

@@ -34,7 +34,7 @@ use crate::bound_loop::increment;
 pub use crate::bound_loop::{Slice, Width};
 
 type Row = DmTensor<i32, m![1], m![1], m![Slice], m![Width]>;
-type Tensor = HbmTensor<i32, m![1], m![Slice, Width]>;
+type Tensor = DramTensor<i32, m![1], m![Slice, Width]>;
 
 /// A constant end of two differs from the declared bound three.
 #[device(chip = 1, pe = 1)]
@@ -44,29 +44,29 @@ pub fn constant_end_mismatches_bound(device: &mut Device, input: &Tensor) -> Ten
     for _ in 0..2 {
         increment(device, &mut row);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// A declared bound beyond the `i32` index range.
 #[device(chip = 1, pe = 1)]
-pub fn bound_exceeds_index(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+pub fn bound_exceeds_index(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma);
     #[bound(i32::MAX as usize + 1)]
     for _ in 0..count {
         increment(device, &mut row);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// A declared bound of zero, though a bound must be at least one.
 #[device(chip = 1, pe = 1)]
-pub fn zero_bound(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+pub fn zero_bound(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma);
     #[bound(0)]
     for _ in 0..count {
         increment(device, &mut row);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }

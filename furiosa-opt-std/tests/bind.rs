@@ -17,7 +17,7 @@ fn without_allocations<T>(run: impl FnOnce() -> T) -> T {
 }
 
 /// One buffer of a distinct size, or none.
-struct Value(Option<HbmBuffer>);
+struct Value(Option<DramBuffer>);
 
 impl DeviceSend for Value {
     fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_>) -> Result<(), Error> {
@@ -26,7 +26,7 @@ impl DeviceSend for Value {
 }
 
 fn value(device: &Device, size: usize) -> Value {
-    Value(Some(HbmBuffer::alloc(device, size).unwrap()))
+    Value(Some(DramBuffer::alloc(device, size).unwrap()))
 }
 
 #[derive(DeviceSend)]

@@ -21,9 +21,9 @@ type ReducedSlice = m![1 # 256];
 #[device(chip = 1)]
 pub fn intertranspose_blocking_flits_18_dim1_2_fpp9(
     device: &mut Device,
-    input: &HbmTensor<bf16, Chip, m![Dim1, Accumulate, Swap, PacketNine]>,
-    weight: &HbmTensor<bf16, Chip, m![OutputLane, PacketNine]>,
-) -> HbmTensor<bf16, Chip, m![Dim1, PacketNine / 16, OutputLane]> {
+    input: &DramTensor<bf16, Chip, m![Dim1, Accumulate, Swap, PacketNine]>,
+    weight: &DramTensor<bf16, Chip, m![OutputLane, PacketNine]>,
+) -> DramTensor<bf16, Chip, m![Dim1, PacketNine / 16, OutputLane]> {
     let input = input.to_dm::<Cluster, InSlice, m![Accumulate, Swap, PacketNine]>(&mut device.tdma);
     let weight = weight.to_dm::<Cluster, OutSlice, m![OutputLane, PacketNine]>(&mut device.tdma);
     let weight: TrfTensor<bf16, Chip, Cluster, OutSlice, m![OutputLane], m![PacketNine]> = device
@@ -54,15 +54,15 @@ pub fn intertranspose_blocking_flits_18_dim1_2_fpp9(
         .commit_trim::<m![OutputLane]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 #[device(chip = 1)]
 pub fn intertranspose_blocking_flits_18_dim0_chunk_3_fpp3(
     device: &mut Device,
-    input: &HbmTensor<bf16, Chip, m![Dim1, Accumulate, Chunk, Swap, PacketThree]>,
-    weight: &HbmTensor<bf16, Chip, m![OutputLane, PacketThree]>,
-) -> HbmTensor<bf16, Chip, m![Dim1, Chunk, PacketThree / 16, OutputLane]> {
+    input: &DramTensor<bf16, Chip, m![Dim1, Accumulate, Chunk, Swap, PacketThree]>,
+    weight: &DramTensor<bf16, Chip, m![OutputLane, PacketThree]>,
+) -> DramTensor<bf16, Chip, m![Dim1, Chunk, PacketThree / 16, OutputLane]> {
     let input = input.to_dm::<Cluster, InSlice, m![Accumulate, Chunk, Swap, PacketThree]>(&mut device.tdma);
     let weight = weight.to_dm::<Cluster, OutSlice, m![OutputLane, PacketThree]>(&mut device.tdma);
     let weight: TrfTensor<bf16, Chip, Cluster, OutSlice, m![OutputLane], m![PacketThree]> = device
@@ -93,5 +93,5 @@ pub fn intertranspose_blocking_flits_18_dim0_chunk_3_fpp3(
         .commit_trim::<m![OutputLane]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }

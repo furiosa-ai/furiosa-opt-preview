@@ -279,7 +279,7 @@ impl<D: Scalar, Mapping: M, B: Backend> Tensor<D, Mapping, B> {
     /// is checked (`Mapping::SIZE == Mapping2::SIZE`, asserted below).
     ///
     /// Kept a *runtime* `assert_eq!`, not a `const` block: every
-    /// `{Dm,Hbm}Tensor(View/ViewMut)::reshape` delegates its `Element`-inclusive combined mapping here
+    /// `{Dm,Dram}Tensor(View/ViewMut)::reshape` delegates its `Element`-inclusive combined mapping here
     /// (their own per-axis checks stop at `Chip`/`Cluster`/`Slice` -- see
     /// [`crate::constraints::assert_reshape_dimension_preserved`]'s TODO: some current examples reshape with
     /// a mismatched `Element`). A `const` block is evaluated at monomorphization regardless of whether
@@ -350,7 +350,7 @@ mod tests {
     /// Owned `Tensor::reshape` REBUILDS the storage under the new axes (`MathStorage::reshape` /
     /// `BufStorage::reshape`), so it supports an arbitrary wire-order-preserving RELABEL — even to
     /// fresh symbols a borrowed view could not resolve against its base `axes`. This is exactly the
-    /// mechanism `HbmTensor::reshape` delegates to. `m![A, B]` -> `m![C]` (flatten to a fresh symbol)
+    /// mechanism `DramTensor::reshape` delegates to. `m![A, B]` -> `m![C]` (flatten to a fresh symbol)
     /// -> `m![B, A]` (regroup); each step preserves wire order, so the flat buffer is unchanged.
     #[test]
     fn owned_reshape_relabels_to_fresh_symbols_preserving_wire_order() {

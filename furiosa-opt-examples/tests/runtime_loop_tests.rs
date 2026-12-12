@@ -12,9 +12,9 @@ fn input_host() -> HostTensor<i32, m![Slice, Width]> {
 async fn test_loop_reassign_then_write() -> eyre::Result<()> {
     let mut device = Device::new(loop_reassign_then_write.topology())?;
     let input = input_host();
-    let input_hbm = input.to_hbm(&mut device.pdma).await?;
+    let input_dram = input.to_dram(&mut device.pdma).await?;
 
-    let output = launch(loop_reassign_then_write, (&mut device, &input_hbm)).await?;
+    let output = launch(loop_reassign_then_write, (&mut device, &input_dram)).await?;
 
     assert_eq!(
         input.into_inner().map(|x| x + 9).into_vec(),
@@ -28,9 +28,9 @@ async fn test_loop_reassign_then_write() -> eyre::Result<()> {
 async fn test_loop_reassign_ref_keeps_original() -> eyre::Result<()> {
     let mut device = Device::new(loop_reassign_ref_keeps_original.topology())?;
     let input = input_host();
-    let input_hbm = input.to_hbm(&mut device.pdma).await?;
+    let input_dram = input.to_dram(&mut device.pdma).await?;
 
-    let (original, carried) = launch(loop_reassign_ref_keeps_original, (&mut device, &input_hbm)).await?;
+    let (original, carried) = launch(loop_reassign_ref_keeps_original, (&mut device, &input_dram)).await?;
 
     let expected = input.into_inner();
     assert_eq!(
@@ -50,10 +50,10 @@ async fn test_loop_reassign_refs_share_next() -> eyre::Result<()> {
     let mut device = Device::new(loop_reassign_refs_share_next.topology())?;
     let a = input_host();
     let b = HostTensor::<i32, m![Slice, Width]>::from_vec(a.clone().into_inner().map(|x| x + 100).into_vec());
-    let a_hbm = a.to_hbm(&mut device.pdma).await?;
-    let b_hbm = b.to_hbm(&mut device.pdma).await?;
+    let a_dram = a.to_dram(&mut device.pdma).await?;
+    let b_dram = b.to_dram(&mut device.pdma).await?;
 
-    let (left, right) = launch(loop_reassign_refs_share_next, (&mut device, &a_hbm, &b_hbm)).await?;
+    let (left, right) = launch(loop_reassign_refs_share_next, (&mut device, &a_dram, &b_dram)).await?;
 
     let expected = a.into_inner().map(|x| x + 3).into_vec();
     assert_eq!(

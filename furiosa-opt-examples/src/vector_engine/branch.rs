@@ -18,9 +18,9 @@ type Cluster = m![1];
 #[device(chip = 1, pe = 1)]
 pub fn ve_elementwise_branched(
     device: &mut Device,
-    input: &HbmTensor<f32, Chip, m![BP, BA, BT]>,
-    scale: &HbmTensor<f32, Chip, m![BP, BT]>,
-) -> HbmTensor<f32, Chip, m![BP, BA, BT]> {
+    input: &DramTensor<f32, Chip, m![BP, BA, BT]>,
+    scale: &DramTensor<f32, Chip, m![BP, BT]>,
+) -> DramTensor<f32, Chip, m![BP, BA, BT]> {
     let input_dm = input.to_dm::<Cluster, m![BP], m![BA, BT]>(&mut device.tdma);
     let scale_dm = scale.to_dm::<Cluster, m![BP], m![BT]>(&mut device.tdma);
 
@@ -58,7 +58,7 @@ pub fn ve_elementwise_branched(
         .commit_trim::<m![BT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }
 
 /// Anchors the bit-order convention end to end: `cmp[i]` sets tag bit `i`, a guard's [`BitReq`] `i`
@@ -77,8 +77,8 @@ pub fn ve_elementwise_branched(
 #[device(chip = 1, pe = 1)]
 pub fn ve_tag_bit_order(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![BP, BA, BT]>,
-) -> HbmTensor<i32, Chip, m![BP, BA, BT]> {
+    input: &DramTensor<i32, Chip, m![BP, BA, BT]>,
+) -> DramTensor<i32, Chip, m![BP, BA, BT]> {
     let input_dm = input.to_dm::<Cluster, m![BP], m![BA, BT]>(&mut device.tdma);
 
     let result: DmTensor<i32, Chip, Cluster, m![BP], m![BA, BT]> = device
@@ -112,5 +112,5 @@ pub fn ve_tag_bit_order(
         .commit_trim::<m![BT]>()
         .commit();
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }

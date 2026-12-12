@@ -19,7 +19,7 @@ macro_rules! whole_region_answer_test {
             let mut device = Device::new($fn.topology())?;
             let input_vals: Vec<$d> = $input;
             let input = HostTensor::<$d, m![A, B]>::from_vec(input_vals)
-                .to_hbm::<m![1], m![A, B]>(&mut device.pdma)
+                .to_dram::<m![1], m![A, B]>(&mut device.pdma)
                 .await?;
             let output = launch($fn, (&mut device, &input)).await?;
             let answer: Vec<$d> = std::iter::repeat_n($fill, <OutMap>::SIZE).collect();

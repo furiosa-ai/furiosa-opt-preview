@@ -23,12 +23,12 @@ async fn test_ve_group_pair_add() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_add, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_add, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = lhs + rhs
     let expected = lhs.into_inner().zip_with(&rhs.into_inner(), |x, y| x.wrapping_add(y));
@@ -46,12 +46,12 @@ async fn test_ve_group_pair_preprocess_both() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_preprocess_both, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_preprocess_both, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = (lhs * 2) + (rhs * 3)
     let expected = lhs
@@ -72,12 +72,12 @@ async fn test_ve_group_pair_preprocess_g0() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_preprocess_g0, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_preprocess_g0, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = (lhs * 10) + rhs
     let expected = lhs
@@ -98,12 +98,12 @@ async fn test_ve_group_pair_preprocess_g1() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_preprocess_g1, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_preprocess_g1, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = lhs + (rhs * 10)
     let expected = lhs
@@ -123,12 +123,12 @@ async fn test_ve_group_pair_chain() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_chain, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_chain, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = ((lhs + 10) * 2) + ((rhs + 20) * 3)
     let lhs_processed = lhs.into_inner().map(|x| x.wrapping_add(10).wrapping_mul(2));
@@ -148,12 +148,12 @@ async fn test_ve_group_pair_fxp() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_fxp, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_fxp, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = lhs * rhs
     let expected = lhs.into_inner().zip_with(&rhs.into_inner(), |x, y| x.wrapping_mul(y));
@@ -171,12 +171,12 @@ async fn test_ve_group_pair_logic() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_logic, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_logic, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: output = lhs ^ rhs (BitXor)
     let expected = lhs.into_inner().zip_with(&rhs.into_inner(), |x, y| x ^ y);
@@ -210,12 +210,12 @@ async fn test_ve_group_pair_reinterpret_scale_f32() -> eyre::Result<()> {
     let lhs = HostTensor::<f32, m![A]>::from_vec(pick(|case| case.0));
     let rhs = HostTensor::<f32, m![A]>::from_vec(pick(|case| case.1));
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_reinterpret_scale_f32, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_reinterpret_scale_f32, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     assert_f32_bits_eq(&pick(|case| case.2), &result.into_vec());
 
@@ -239,12 +239,12 @@ async fn test_ve_group_pair_logic_abs_add_f32() -> eyre::Result<()> {
     let lhs = HostTensor::<f32, m![A]>::from_vec(pick(|case| case.0));
     let rhs = HostTensor::<f32, m![A]>::from_vec(pick(|case| case.1));
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_logic_abs_add_f32, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_logic_abs_add_f32, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     let expected: Vec<f32> = (0..A::SIZE)
         .map(|i| {
@@ -267,12 +267,12 @@ async fn test_ve_group_pair_fp() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_fp, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_fp, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: fxp_to_fp(31) then multiply -> (lhs as f32) * (rhs as f32)
     let expected = lhs
@@ -293,12 +293,12 @@ async fn test_ve_group_pair_unary() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_unary, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_unary, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: fxp_to_fp(31) -> sqrt(both) -> add
     // output = sqrt(lhs as f32) + sqrt(rhs as f32)
@@ -320,12 +320,12 @@ async fn test_ve_group_pair_unary_selective() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<i32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_unary_selective, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_unary_selective, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: fxp_to_fp(31) -> exp(g0 only) -> add
     // output = exp(lhs as f32) + (rhs as f32)
@@ -346,12 +346,12 @@ async fn test_ve_group_pair_ternary() -> eyre::Result<()> {
     let lhs = HostTensor::<f32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<f32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_ternary, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_ternary, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: (lhs * 2.0 + 1.0) + (rhs * 3.0 + 2.0)
     let expected = lhs
@@ -371,12 +371,12 @@ async fn test_ve_group_pair_ternary_selective() -> eyre::Result<()> {
     let lhs = HostTensor::<f32, m![A]>::rand(&mut rng);
     let rhs = HostTensor::<f32, m![A]>::rand(&mut rng);
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_ternary_selective, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
+    let out_dram = launch(ve_group_pair_ternary_selective, (&mut device, &lhs_dram, &rhs_dram)).await?;
 
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     // Verify: (lhs * 2.0 + 1.0) / rhs (rhs unchanged, no ternary)
     let expected = lhs
@@ -404,11 +404,11 @@ async fn test_ve_group_pair_fp_div_zip() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::from_vec(nonzero_i32s(&mut rng));
     let rhs = HostTensor::<i32, m![A]>::from_vec(nonzero_i32s(&mut rng));
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_fp_div_zip, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let out_dram = launch(ve_group_pair_fp_div_zip, (&mut device, &lhs_dram, &rhs_dram)).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     let expected = lhs
         .into_inner()
@@ -425,11 +425,11 @@ async fn test_ve_group_pair_fp_div_zip_mode10() -> eyre::Result<()> {
     let lhs = HostTensor::<i32, m![A]>::from_vec(nonzero_i32s(&mut rng));
     let rhs = HostTensor::<i32, m![A]>::from_vec(nonzero_i32s(&mut rng));
 
-    let lhs_hbm = lhs.to_hbm(&mut device.pdma).await?;
-    let rhs_hbm = rhs.to_hbm(&mut device.pdma).await?;
+    let lhs_dram = lhs.to_dram(&mut device.pdma).await?;
+    let rhs_dram = rhs.to_dram(&mut device.pdma).await?;
 
-    let out_hbm = launch(ve_group_pair_fp_div_zip_mode10, (&mut device, &lhs_hbm, &rhs_hbm)).await?;
-    let result = out_hbm.to_host::<m![A]>(&mut device.pdma).await?;
+    let out_dram = launch(ve_group_pair_fp_div_zip_mode10, (&mut device, &lhs_dram, &rhs_dram)).await?;
+    let result = out_dram.to_host::<m![A]>(&mut device.pdma).await?;
 
     let expected = lhs
         .into_inner()

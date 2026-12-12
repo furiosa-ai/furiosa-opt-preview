@@ -2,6 +2,7 @@
 
 The scheduler uses kernel source order, including in runtime loop bodies.
 It assigns start times and memory while respecting dependencies and resource constraints.
+A DM tensor created before a runtime `if` and read inside it, or carried through a loop, keeps its memory for the whole `if` or loop; see [Create DM Tensors Where They Are Read](../kernel-examples/skip-loop-bodies-at-runtime.md#create-dm-tensors-where-they-are-read).
 
 ## Execution contexts
 
@@ -9,7 +10,7 @@ The public execution contexts are:
 
 - **Main** (`device.main`): drives the main Tensor Unit pipeline.
 - **Sub** (`device.sub`): drives the subset of the Tensor Unit pipeline used by operations such as register-file preloads.
-- **DMA** (`device.tdma`): drives tensor movement between HBM, DM, and other memory tiers.
+- **DMA** (`device.tdma`): drives tensor movement between DRAM, DM, and other memory tiers.
 
 Operations in one context are ordered.
 In the MNIST schedule, operations in different contexts overlap when they do not share a scheduling resource or violate a memory dependency.
@@ -41,7 +42,7 @@ For example, a DMA load overlaps main-context computation until the consumer nee
 Independent commands in different contexts can overlap when their resources are available.
 To check how changing the source order affects overlap, compare the emitted schedules under the [tuning protocol](./tuning.md).
 
-Tensor Unit operations cannot consume HBM tensors directly.
+Tensor Unit operations cannot consume DRAM tensors directly.
 Data must move through the memory tiers described in [Quick Start](../quick-start/kernel-design.md#pattern-specific-mapping-and-memory).
 Memory locations are shared by contexts, so the scheduler must preserve these hazards:
 
@@ -80,12 +81,12 @@ type Cluster = m![1 # 2];
 #[device(chip = 1)]
 pub fn forward(
     device: &mut Device,
-    input: &HbmTensor<bf16, Chip, m![X]>,
-    fc1_weight: &HbmTensor<bf16, Chip, m![H, X]>,
-    fc1_bias: &HbmTensor<bf16, Chip, m![H]>,
-    fc2_weight: &HbmTensor<bf16, Chip, m![C, H]>,
-    fc2_bias: &HbmTensor<bf16, Chip, m![C]>,
-) -> HbmTensor<bf16, Chip, m![C]> {
+    input: &DramTensor<bf16, Chip, m![X]>,
+    fc1_weight: &DramTensor<bf16, Chip, m![H, X]>,
+    fc1_bias: &DramTensor<bf16, Chip, m![H]>,
+    fc2_weight: &DramTensor<bf16, Chip, m![C, H]>,
+    fc2_bias: &DramTensor<bf16, Chip, m![C]>,
+) -> DramTensor<bf16, Chip, m![C]> {
     let hidden = fc1_relu(device, input, fc1_weight, fc1_bias);
     fc2(device, hidden, fc2_weight, fc2_bias)
 }

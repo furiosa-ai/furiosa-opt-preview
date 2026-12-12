@@ -5,7 +5,7 @@ use furiosa_opt_std::prelude::*;
 axes![Slice = 64, Width = 8];
 
 type Row = DmTensor<i32, m![1], m![1], m![Slice], m![Width]>;
-type Tensor = HbmTensor<i32, m![1], m![Slice, Width]>;
+type Tensor = DramTensor<i32, m![1], m![Slice, Width]>;
 
 /// Adds a constant to every element and returns a new DM tensor.
 fn add_const(device: &mut Device, row: &Row, amount: i32) -> Row {
@@ -31,26 +31,26 @@ pub(crate) fn increment(device: &mut Device, row: &mut Row) {
 
 /// Adds `count.max(0)` to every input element for `count <= 4`.
 #[device(chip = 1, pe = 1)]
-pub fn loop_with_runtime_end(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+pub fn loop_with_runtime_end(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma);
     #[bound(4)]
     for _ in 0..count {
         increment(device, &mut row);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// Adds `count.max(0)` to every input element: without `#[bound]` the loop runs to its runtime end,
 /// however large.
 #[device(chip = 1, pe = 1)]
-pub fn loop_with_unbounded_runtime_end(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+pub fn loop_with_unbounded_runtime_end(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma);
     for _ in 0..count {
         increment(device, &mut row);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// Adds `((8 - s % 8) % 8).min(rows - s)` to each element before the next tile boundary.
@@ -59,8 +59,8 @@ pub fn loop_with_unbounded_runtime_end(device: &mut Device, input: &Tensor, coun
 pub fn increment_to_tile_boundary(
     device: &mut Device,
     input: &Tensor,
-    rows: &HbmScalar<i32>,
-    offset: &HbmScalar<i32>,
+    rows: &DramScalar<i32>,
+    offset: &DramScalar<i32>,
 ) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let rows = rows.to_spm(&mut device.tdma) as usize;
@@ -72,7 +72,7 @@ pub fn increment_to_tile_boundary(
     type Tile = m![8];
     let first = ((Tile::SIZE - start % Tile::SIZE) % Tile::SIZE).min(remaining);
     increment_within_tile::<Tile>(device, &mut row, first);
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// Adds one to `row` `count` times, for `count < Tile::SIZE`.
@@ -85,7 +85,7 @@ fn increment_within_tile<Tile: M>(device: &mut Device, row: &mut Row, count: usi
 
 /// Runs nested bounded loops, producing `input + count * (count - 1) / 2` for `0 <= count <= 4`.
 #[device(chip = 1, pe = 1)]
-pub fn nested_dynamic_loops(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+pub fn nested_dynamic_loops(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma) as usize;
     #[bound(4)]
@@ -96,19 +96,19 @@ pub fn nested_dynamic_loops(device: &mut Device, input: &Tensor, count: &HbmScal
             increment(device, &mut row);
         }
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// Reuses the runtime end inside the loop, producing `input + count * count` for `0 <= count <= 4`.
 #[device(chip = 1, pe = 1)]
-pub fn runtime_end_reused_in_body(device: &mut Device, input: &Tensor, count: &HbmScalar<i32>) -> Tensor {
+pub fn runtime_end_reused_in_body(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     let count = count.to_spm(&mut device.tdma) as usize;
     #[bound(4)]
     for _ in 0..count {
         increment_times(device, &mut row, count);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }
 
 /// Adds one to `row` `count` times, for `count <= 4`.
@@ -127,5 +127,5 @@ pub fn constant_end_matches_bound(device: &mut Device, input: &Tensor) -> Tensor
     for _ in 0..2 {
         increment(device, &mut row);
     }
-    row.to_hbm(&mut device.tdma)
+    row.to_dram(&mut device.tdma)
 }

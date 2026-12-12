@@ -14,11 +14,11 @@ axes![Q = 896, T = 512];
 #[device(chip = 1)]
 pub fn dm_relayout(
     device: &mut Device,
-    hbm: &HbmTensor<i32, m![1], m![A, B]>,
-) -> HbmTensor<i32, m![1], m![A / 2, A % 2, B]> {
-    let dm: DmTensor<i32, m![1], m![1 # 2], m![A], m![B]> = hbm.to_dm(&mut device.tdma);
+    dram: &DramTensor<i32, m![1], m![A, B]>,
+) -> DramTensor<i32, m![1], m![A / 2, A % 2, B]> {
+    let dm: DmTensor<i32, m![1], m![1 # 2], m![A], m![B]> = dram.to_dm(&mut device.tdma);
     let relaid: DmTensor<i32, m![1], m![1 # 2], m![1 # 2, A / 2], m![A % 2, B]> = dm.to_dm(&mut device.tdma);
-    relaid.to_hbm(&mut device.tdma)
+    relaid.to_dram(&mut device.tdma)
 }
 
 type QChip = m![1];
@@ -34,9 +34,9 @@ type QSlice = m![T / 32 # 256];
 #[device(chip = 1)]
 pub fn commit_view_bottom_pad(
     device: &mut Device,
-    input_hbm: &HbmTensor<f32, QChip, m![T, Q % 56 = 8]>,
-) -> HbmTensor<f32, QChip, m![T, Q % 56]> {
-    let input: DmTensor<f32, QChip, QCluster, QSlice, m![T % 32, Q % 56 = 8]> = input_hbm.to_dm(&mut device.tdma);
+    input_dram: &DramTensor<f32, QChip, m![T, Q % 56 = 8]>,
+) -> DramTensor<f32, QChip, m![T, Q % 56]> {
+    let input: DmTensor<f32, QChip, QCluster, QSlice, m![T % 32, Q % 56 = 8]> = input_dram.to_dm(&mut device.tdma);
 
     let mut result: DmTensor<f32, QChip, QCluster, QSlice, m![T % 32, Q % 56]> = DmTensor::new();
 
@@ -52,5 +52,5 @@ pub fn commit_view_bottom_pad(
                 .tile::<m![Q % 56], 8, m![T % 32, Q % 56 = 8 #{!} 56]>(0),
         );
 
-    result.to_hbm(&mut device.tdma)
+    result.to_dram(&mut device.tdma)
 }

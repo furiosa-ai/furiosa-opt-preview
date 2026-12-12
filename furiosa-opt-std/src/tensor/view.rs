@@ -59,7 +59,7 @@ fn assert_valid_derivation<E2: M>() {
 }
 
 /// Which cells of a base tensor a view covers, without the base's cells: an offset into the base,
-/// with the view's own mapping `E` at the type level. A [`View`] pairs it with the cells; an HBM
+/// with the view's own mapping `E` at the type level. A [`View`] pairs it with the cells; a DRAM
 /// view applies it to the bytes it loads from device memory with [`Self::over`].
 #[derive(Debug, Clone)]
 pub(crate) struct Window<E: M> {
@@ -175,7 +175,7 @@ impl<E: M> Window<E> {
 /// tiling). `S` is the only thing the kinds of view differ in:
 /// - [`TensorView`] / [`TensorViewMut`]: the base tensor's host storage, which the view reads and
 ///   writes directly.
-/// - an HBM view's device memory, whose cells a device function reads only through the backend.
+/// - a DRAM view's device memory, whose cells a device function reads only through the backend.
 pub struct View<'l, D: Scalar, E: M, B: Backend, S> {
     pub(crate) inner: S,
     pub(crate) window: Window<E>,
@@ -327,7 +327,7 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorViewMut<'l, D, E, B> {
     /// preserve which axes are live for a later partial-view relayout to resolve.
     ///
     /// Kept a *runtime* `assert_eq!`, not a `const` block: every
-    /// `{Dm,Hbm}TensorView(Mut)::reshape` delegates its `Element`-inclusive combined mapping here (see
+    /// `{Dm,Dram}TensorView(Mut)::reshape` delegates its `Element`-inclusive combined mapping here (see
     /// [`Tensor::reshape`]'s matching note -- a `const` block trips at monomorphization regardless of
     /// whether the call is ever reached at runtime).
     pub unsafe fn reshape<E2: M>(self) -> TensorViewMut<'l, D, E2, B> {
@@ -429,7 +429,7 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorView<'l, D, E, B> {
     /// preserve which axes are live for a later partial-view relayout to resolve.
     ///
     /// Kept a *runtime* `assert_eq!`, not a `const` block: every
-    /// `{Dm,Hbm}TensorView(Mut)::reshape` delegates its `Element`-inclusive combined mapping here (see
+    /// `{Dm,Dram}TensorView(Mut)::reshape` delegates its `Element`-inclusive combined mapping here (see
     /// [`Tensor::reshape`]'s matching note -- a `const` block trips at monomorphization regardless of
     /// whether the call is ever reached at runtime).
     pub unsafe fn reshape<E2: M>(self) -> TensorView<'l, D, E2, B> {

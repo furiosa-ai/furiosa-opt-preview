@@ -10,10 +10,10 @@ async fn reads_landed_bytes_as_fp32() -> eyre::Result<()> {
     let values: Vec<f32> = (0..words).map(|i| i as f32 * 0.5 - 7.25).collect();
     let bytes: Vec<i8> = values.iter().flat_map(|v| v.to_le_bytes()).map(|b| b as i8).collect();
     let input = HostTensor::<i8, m![S, R, W]>::from_vec(bytes)
-        .to_hbm::<m![1], m![S, R, W]>(&mut device.pdma)
+        .to_dram::<m![1], m![S, R, W]>(&mut device.pdma)
         .await?;
     let mut halves = HostTensor::<f32, m![S, R, W / 4]>::from_vec(vec![-1.0; words])
-        .to_hbm::<m![1], m![S, R, W / 4]>(&mut device.pdma)
+        .to_dram::<m![1], m![S, R, W / 4]>(&mut device.pdma)
         .await?;
 
     let whole = launch(reinterpret, (&mut device, &input, &mut halves)).await?;

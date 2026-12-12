@@ -4,8 +4,8 @@ This end-to-end Tensor Unit I/O pattern uses Fetch and Commit to stage a tensor 
 It is a composed movement pattern, distinct from the individual Fetch Engine and Commit Engine reference pages.
 
 The canonical public case is `fetch_commit_simple`.
-It accepts an `i8` HBM tensor with mapping `[A, B]`, widens values to `i32` through the Tensor Unit, and returns an HBM tensor with mapping `[B, A]`.
-The final `to_hbm` DMA call selects the output HBM mapping, so the test proves the complete HBM-to-DM, Fetch, Collect, Commit, and DM-to-HBM pipeline.
+It accepts an `i8` DRAM tensor with mapping `[A, B]`, widens values to `i32` through the Tensor Unit, and returns a DRAM tensor with mapping `[B, A]`.
+The final `to_dram` DMA call selects the output DRAM mapping, so the test proves the complete DRAM-to-DM, Fetch, Collect, Commit, and DM-to-DRAM pipeline.
 It intentionally does not claim a streaming permutation: the public example's `[A, B]` to `[B, A]` relayout occurs at the final DMA boundary.
 The device source is included below.
 

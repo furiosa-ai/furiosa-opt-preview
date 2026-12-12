@@ -13,9 +13,9 @@ type Cluster = m![1 # 2];
 #[device(chip = 4)]
 pub fn matmul_chip_reduce(
     device: &mut Device,
-    lhs: &HbmTensor<i8, Chip, m![A]>,
-    rhs: &HbmTensor<i8, Chip, m![C]>,
-) -> HbmTensor<i8, m![C / 512], m![A, C % 512]> {
+    lhs: &DramTensor<i8, Chip, m![A]>,
+    rhs: &DramTensor<i8, Chip, m![C]>,
+) -> DramTensor<i8, m![C / 512], m![A, C % 512]> {
     let lhs = lhs.to_dm::<Cluster, m![A / 8], m![A % 8]>(&mut device.tdma);
 
     let rhs = rhs.to_dm::<Cluster, m![C / 8], m![C % 8]>(&mut device.tdma);
@@ -60,8 +60,8 @@ pub fn matmul_chip_reduce(
     // Now reduce over the Chip dimension using ReduceScatter pattern (for 4 chips)
     let reduced = reduce_over_chip(device, &mul_result);
 
-    // Write back to HBM
-    reduced.to_hbm(&mut device.tdma)
+    // Write back to DRAM
+    reduced.to_dram(&mut device.tdma)
 }
 
 /// Reduce over chip axis using ReduceScatter pattern for Chip=4.

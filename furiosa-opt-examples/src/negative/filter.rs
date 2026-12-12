@@ -12,9 +12,9 @@ type Slices = m![A, B];
 #[device(chip = 1, pe = 1)]
 pub fn filter_by_tag_over_padded_input(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, K]>,
-    previous: &HbmTensor<i32, Chip, m![A, B, H, O]>,
-) -> HbmTensor<i32, Chip, m![A, B, H, O]> {
+    input: &DramTensor<i32, Chip, m![A, B, K]>,
+    previous: &DramTensor<i32, Chip, m![A, B, H, O]>,
+) -> DramTensor<i32, Chip, m![A, B, H, O]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![K]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, Chip, Cluster, Slices, m![H, O]> = previous.to_dm(&mut device.tdma);
     device
@@ -33,15 +33,15 @@ pub fn filter_by_tag_over_padded_input(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// New axes take the place of the packet's axes only, so the output cannot rename `Time` too.
 #[device(chip = 1, pe = 1)]
 pub fn filter_by_bitmap_renaming_time(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, K]>,
-) -> HbmTensor<i32, Chip, m![A, B, H, O]> {
+    input: &DramTensor<i32, Chip, m![A, B, K]>,
+) -> DramTensor<i32, Chip, m![A, B, H, O]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![K]> = input.to_dm(&mut device.tdma);
     let packed: DmTensor<i32, Chip, Cluster, Slices, m![H, O]> = device
         .main
@@ -54,15 +54,15 @@ pub fn filter_by_bitmap_renaming_time(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit();
-    packed.to_hbm(&mut device.tdma)
+    packed.to_dram(&mut device.tdma)
 }
 
 /// An empty bitmap keeps no position, so no output layout can describe what the filter writes.
 #[device(chip = 1, pe = 1)]
 pub fn filter_by_empty_bitmap(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, K]>,
-) -> HbmTensor<i32, Chip, m![A, B, K]> {
+    input: &DramTensor<i32, Chip, m![A, B, K]>,
+) -> DramTensor<i32, Chip, m![A, B, K]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![K]> = input.to_dm(&mut device.tdma);
     let kept: DmTensor<i32, Chip, Cluster, Slices, m![K]> = device
         .main
@@ -75,15 +75,15 @@ pub fn filter_by_empty_bitmap(
         .vector_final()
         .commit_trim::<m![K % 8]>()
         .commit();
-    kept.to_hbm(&mut device.tdma)
+    kept.to_dram(&mut device.tdma)
 }
 
 /// Fields 0, 3 and 7 are no `/`, `%` or `=` of `F`, so the output cannot keep the packet's own axis.
 #[device(chip = 1, pe = 1)]
 pub fn filter_by_bitmap_claiming_the_packet_axis(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, R, F]>,
-) -> HbmTensor<i32, Chip, m![A, B, R, F = 3]> {
+    input: &DramTensor<i32, Chip, m![A, B, R, F]>,
+) -> DramTensor<i32, Chip, m![A, B, R, F = 3]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![R, F]> = input.to_dm(&mut device.tdma);
     let kept: DmTensor<i32, Chip, Cluster, Slices, m![R, F = 3]> = device
         .main
@@ -96,16 +96,16 @@ pub fn filter_by_bitmap_claiming_the_packet_axis(
         .vector_final()
         .commit_trim::<m![[R, F = 3] % 8]>()
         .commit();
-    kept.to_hbm(&mut device.tdma)
+    kept.to_dram(&mut device.tdma)
 }
 
 /// A Slice tile's other slices hold no defined value, so a commit cannot write them where a value is expected.
 #[device(chip = 1, pe = 1)]
 pub fn filtered_undefined_slice_committed_to_a_valid_slice(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, K]>,
-    previous: &HbmTensor<i32, Chip, m![A, B, O]>,
-) -> HbmTensor<i32, Chip, m![A, B, O]> {
+    input: &DramTensor<i32, Chip, m![A, B, K]>,
+    previous: &DramTensor<i32, Chip, m![A, B, O]>,
+) -> DramTensor<i32, Chip, m![A, B, O]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![K]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, Chip, Cluster, Slices, m![O]> = previous.to_dm(&mut device.tdma);
     let source = source.view().slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(0);
@@ -125,7 +125,7 @@ pub fn filtered_undefined_slice_committed_to_a_valid_slice(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// A tag filter's undefined slices decide how many packets they emit, so a commit must skip them
@@ -134,9 +134,9 @@ pub fn filtered_undefined_slice_committed_to_a_valid_slice(
 #[device(chip = 1, pe = 1)]
 pub fn filtered_undefined_slice_committed_to_a_dont_care_slice(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![A, B, K]>,
-    previous: &HbmTensor<i32, Chip, m![A, B = 4, O]>,
-) -> HbmTensor<i32, Chip, m![A, B = 4, O]> {
+    input: &DramTensor<i32, Chip, m![A, B, K]>,
+    previous: &DramTensor<i32, Chip, m![A, B = 4, O]>,
+) -> DramTensor<i32, Chip, m![A, B = 4, O]> {
     let source: DmTensor<i32, Chip, Cluster, Slices, m![K]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, Chip, Cluster, m![A, B = 4 # 8], m![O]> = previous.to_dm(&mut device.tdma);
     let source = source.view().slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(0);
@@ -156,7 +156,7 @@ pub fn filtered_undefined_slice_committed_to_a_dont_care_slice(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }
 
 /// Cluster 1 is padding, so its undefined values may pass the guard, and a commit cannot skip a
@@ -164,9 +164,9 @@ pub fn filtered_undefined_slice_committed_to_a_dont_care_slice(
 #[device(chip = 1)]
 pub fn filter_by_tag_on_a_padded_cluster(
     device: &mut Device,
-    input: &HbmTensor<i32, Chip, m![S, K]>,
-    previous: &HbmTensor<i32, Chip, m![S, O]>,
-) -> HbmTensor<i32, Chip, m![S, O]> {
+    input: &DramTensor<i32, Chip, m![S, K]>,
+    previous: &DramTensor<i32, Chip, m![S, O]>,
+) -> DramTensor<i32, Chip, m![S, O]> {
     let source: DmTensor<i32, Chip, m![1 # 2], m![S], m![K]> = input.to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, Chip, m![1 # 2], m![S], m![O]> = previous.to_dm(&mut device.tdma);
     device
@@ -185,5 +185,5 @@ pub fn filter_by_tag_on_a_padded_cluster(
         .vector_final()
         .commit_trim::<m![O]>()
         .commit_view(output.view_mut());
-    output.to_hbm(&mut device.tdma)
+    output.to_dram(&mut device.tdma)
 }

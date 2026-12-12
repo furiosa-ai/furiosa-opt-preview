@@ -9,7 +9,7 @@ type Cluster = m![1 # 2];
 pub(crate) fn proj_q(
     device: &mut Device,
     input: DmTensorView<'_, bf16, Chip, Cluster, SliceP4, m![H]>,
-    weight: &HbmTensor<bf16, Chip, m![Q, H]>,
+    weight: &DramTensor<bf16, Chip, m![Q, H]>,
 ) -> DmTensor<bf16, Chip, Cluster, SliceN32, m![G, D]> {
     type SliceQ = m![Q / 32, 1 # 4];
 
@@ -55,7 +55,7 @@ pub(crate) fn proj_q(
 fn proj_p(
     device: &mut Device,
     input: DmTensorView<'_, bf16, Chip, Cluster, SliceP4, m![H]>,
-    weight: &HbmTensor<bf16, Chip, m![P, H]>,
+    weight: &DramTensor<bf16, Chip, m![P, H]>,
 ) -> DmTensor<bf16, Chip, Cluster, SliceN32, m![D]> {
     type SliceP = m![P / 32, 1 # 8];
 
@@ -99,7 +99,7 @@ fn proj_p(
 pub(crate) fn proj_k(
     device: &mut Device,
     input: DmTensorView<'_, bf16, Chip, Cluster, SliceP4, m![H]>,
-    weight: &HbmTensor<bf16, Chip, m![P, H]>,
+    weight: &DramTensor<bf16, Chip, m![P, H]>,
 ) -> DmTensor<bf16, Chip, Cluster, SliceN32, m![D]> {
     proj_p(device, input, weight)
 }
@@ -107,9 +107,9 @@ pub(crate) fn proj_k(
 pub(crate) fn proj_v(
     device: &mut Device,
     input: DmTensorView<'_, bf16, Chip, Cluster, SliceP4, m![H]>,
-    kv_offset: &HbmTensor<i32, Chip, m![1]>,
-    weight: &HbmTensor<bf16, Chip, m![P, H]>,
-    v_cache: &mut HbmTensor<bf16, Chip, m![T, N, D]>,
+    kv_offset: &DramTensor<i32, Chip, m![1]>,
+    weight: &DramTensor<bf16, Chip, m![P, H]>,
+    v_cache: &mut DramTensor<bf16, Chip, m![T, N, D]>,
 ) {
     let result = proj_p(device, input, weight);
     v_cache
@@ -122,7 +122,7 @@ pub(crate) fn proj_v(
 pub(crate) fn proj_o(
     device: &mut Device,
     input: DmTensor<bf16, Chip, Cluster, SliceP4, m![Q]>,
-    weight: &HbmTensor<bf16, Chip, m![H, Q]>,
+    weight: &DramTensor<bf16, Chip, m![H, Q]>,
 ) -> DmTensor<bf16, Chip, Cluster, SliceP4, m![H]> {
     type SliceO = m![H / 16, 1 # 4];
 

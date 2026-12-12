@@ -11,16 +11,16 @@ fn input_data() -> Vec<i32> {
     sequential_i32(A::SIZE * B::SIZE * C::SIZE * D::SIZE)
 }
 
-async fn input(device: &mut Device) -> eyre::Result<HbmTensor<i32, m![1], m![A, B, C, D]>> {
+async fn input(device: &mut Device) -> eyre::Result<DramTensor<i32, m![1], m![A, B, C, D]>> {
     Ok(HostTensor::<i32, m![A, B, C, D]>::from_vec(input_data())
-        .to_hbm(&mut device.pdma)
+        .to_dram(&mut device.pdma)
         .await?)
 }
 
-async fn partials(device: &mut Device) -> eyre::Result<HbmTensor<i32, m![1], m![A, C, D]>> {
+async fn partials(device: &mut Device) -> eyre::Result<DramTensor<i32, m![1], m![A, C, D]>> {
     Ok(
         HostTensor::<i32, m![A, C, D]>::from_vec(sequential_i32(A::SIZE * C::SIZE * D::SIZE))
-            .to_hbm(&mut device.pdma)
+            .to_dram(&mut device.pdma)
             .await?,
     )
 }

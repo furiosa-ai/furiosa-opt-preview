@@ -143,6 +143,9 @@ mod test {
     pub(crate) fn in_order(args: &mut crate::Supplied<'_, '_>, bound: &mut Arguments) -> crate::Result<()> {
         let mut index = 0;
         args(&mut |argument| {
+            if let crate::Argument::Hold(view, access) = argument {
+                return bound.hold(view, access);
+            }
             bound.bind(index, argument)?;
             index += 1;
             Ok(())

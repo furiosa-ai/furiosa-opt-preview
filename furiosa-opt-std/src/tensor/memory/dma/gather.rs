@@ -209,6 +209,46 @@ impl<D: Scalar, Chip: M, TableAxes: M, B: Backend> DramTensor<D, Chip, TableAxes
     }
 }
 
+/// A DRAM byte-offset index with its placement and element mapping.
+#[doc(hidden)]
+pub trait DramIndexView<'l> {
+    /// The backend that owns the index.
+    type Backend: Backend;
+    /// The chip mapping of the index.
+    type Chip: M;
+    /// The domain covered by the index.
+    type Element: M;
+    /// Borrows the tensor or keeps the supplied window.
+    fn into_view(self) -> DramTensorView<'l, i32, Self::Chip, Self::Element, Self::Backend>;
+}
+
+impl<'l, Chip: M, Element: M, B: Backend> DramIndexView<'l> for &'l DramTensor<i32, Chip, Element, B> {
+    type Backend = B;
+    type Chip = Chip;
+    type Element = Element;
+    fn into_view(self) -> DramTensorView<'l, i32, Chip, Element, B> {
+        self.view()
+    }
+}
+
+impl<'l, Chip: M, Element: M, B: Backend> DramIndexView<'l> for DramTensorView<'l, i32, Chip, Element, B> {
+    type Backend = B;
+    type Chip = Chip;
+    type Element = Element;
+    fn into_view(self) -> DramTensorView<'l, i32, Chip, Element, B> {
+        self
+    }
+}
+
+impl<'l, Chip: M, Element: M, B: Backend> DramIndexView<'l> for &DramTensorView<'l, i32, Chip, Element, B> {
+    type Backend = B;
+    type Chip = Chip;
+    type Element = Element;
+    fn into_view(self) -> DramTensorView<'l, i32, Chip, Element, B> {
+        self.reborrow()
+    }
+}
+
 /// Adds a byte-offset index to a gather plan.
 #[doc(hidden)]
 pub trait GatherByteOffsets<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, B: Backend> {
@@ -218,7 +258,7 @@ pub trait GatherByteOffsets<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M
     #[furiosa_opt::primitive = "GatherPlan::by_byte_offsets"]
     fn by_byte_offsets<Domain: M>(
         self,
-        index: &'l DramTensor<i32, IdxChip, Domain, B>,
+        index: impl DramIndexView<'l, Backend = B, Chip = IdxChip, Element = Domain>,
     ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B>;
 }
 
@@ -229,7 +269,7 @@ impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, B: Backen
     #[furiosa_opt::primitive = "GatherPlan::by_byte_offsets"]
     fn by_byte_offsets<Domain: M>(
         self,
-        index: &'l DramTensor<i32, IdxChip, Domain, B>,
+        index: impl DramIndexView<'l, Backend = B, Chip = IdxChip, Element = Domain>,
     ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B> {
         validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
         let unit = IndexUnit::Bytes(indexed_axis_stride::<D>(&self.payload));
@@ -240,7 +280,7 @@ impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, B: Backen
             table: self.table,
             payload: self.payload,
             index: GatherIndexTensor {
-                tensor: index.view(),
+                tensor: index.into_view(),
                 domain,
                 unit,
             },

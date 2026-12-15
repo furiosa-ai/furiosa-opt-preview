@@ -10,7 +10,7 @@ use crate::backend::indirect::IndexUnit;
 use crate::backend::{Runtime, internal};
 use crate::cast::{ContractionAccumulator, ContractionCast};
 use crate::runtime::{
-    Access, DeviceOutput, DeviceSend, DramBufferSlice, DramBufferSliceMut, HostBuffer, HostBufferSlice,
+    Access, Bind, DeviceOutput, DeviceSend, DramBufferSlice, DramBufferSliceMut, HostBuffer, HostBufferSlice,
     HostBufferSliceMut, Launched, Placement, Submitted, Topology, Usage, launch_memory,
 };
 
@@ -83,6 +83,10 @@ impl Runtime for Cpu {
         Ok(Buffer::alloc(&device.allocator, kind, bytes)?)
     }
 
+    fn owns(device: &Host, buffer: &Buffer) -> bool {
+        buffer.check_device(&device.allocator).is_ok()
+    }
+
     async fn write<'a>(
         device: &Host,
         pairs: Vec<(HostBufferSlice<'a>, DramBufferSliceMut<'a, Self>)>,
@@ -131,33 +135,55 @@ impl Runtime for Cpu {
     ) -> Submitted<Launched<()>> {
         Submitted::launched((|| {
             let allocator = &device.pdma.device().allocator;
-            let mut uses = Vec::new();
-            launch_memory(&args, output, &mut |slice, access| {
-                uses.push((slice, access));
-                Ok(())
-            })?;
-            for (slice, _) in &uses {
+            let mut uses = Uses(Vec::new());
+            launch_memory(&args, output, &mut uses)?;
+            for (slice, _) in &uses.0 {
                 slice.buffer.check_device(allocator)?;
             }
             let _held = Lease::acquire(
-                uses.iter()
+                uses.0
+                    .iter()
                     .filter_map(|(slice, access)| Some((slice.buffer.placed(&slice.region)?, *access))),
             )?;
             let returned = body(device, args);
-            let (mut targets, mut sources) = (Vec::new(), Vec::new());
-            output.arguments(Access::Write, &mut |slice, _| {
-                targets.push(slice);
-                Ok(())
-            })?;
-            returned.arguments(Access::Read, &mut |slice, _| {
-                sources.push(slice);
-                Ok(())
-            })?;
+            let (mut targets, mut sources) = (Returns(Vec::new()), Returns(Vec::new()));
+            output.arguments(Access::Write, &mut targets)?;
+            returned.arguments(Access::Read, &mut sources)?;
+            let (targets, sources) = (targets.0, sources.0);
             for (to, from) in targets.into_iter().zip(sources) {
                 to.buffer.store(&to.region, &from.buffer.load(&from.region));
             }
             Ok(None)
         })())
+    }
+}
+
+/// Every slot and hold of a launch, as the device would hold it.
+struct Uses<'a>(Vec<(DramBufferSlice<'a, Cpu>, Access)>);
+
+impl<'a> Bind<'a, Cpu> for Uses<'a> {
+    fn slot(&mut self, memory: DramBufferSlice<'a, Cpu>, access: Access) -> Result<(), Error> {
+        memory.check_every_chip()?;
+        self.hold(memory, access)
+    }
+
+    fn hold(&mut self, memory: DramBufferSlice<'a, Cpu>, access: Access) -> Result<(), Error> {
+        self.0.push((memory, access));
+        Ok(())
+    }
+}
+
+/// The slots of a device function's return, in order.
+struct Returns<'a>(Vec<DramBufferSlice<'a, Cpu>>);
+
+impl<'a> Bind<'a, Cpu> for Returns<'a> {
+    fn slot(&mut self, memory: DramBufferSlice<'a, Cpu>, _: Access) -> Result<(), Error> {
+        self.0.push(memory);
+        Ok(())
+    }
+
+    fn hold(&mut self, _: DramBufferSlice<'a, Cpu>, _: Access) -> Result<(), Error> {
+        unreachable!("a device function returns tensors, which reference no other memory")
     }
 }
 

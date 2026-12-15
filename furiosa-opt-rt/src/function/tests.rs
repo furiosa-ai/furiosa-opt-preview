@@ -1,6 +1,7 @@
 use std::marker::PhantomPinned;
 
 use super::*;
+use crate::Access;
 use crate::device::Contention;
 use crate::driver::mailbox::IN_FLIGHT;
 use crate::test::{Wakes, create, function, poll, woken};
@@ -104,7 +105,7 @@ fn admits_overlap_only_between_ordered_launches() {
                 let function = if case == 1 { &other } else { &first };
                 let view = if case == 2 { alias.slice(..) } else { buffer.slice(..) }.unwrap();
                 let after = match case {
-                    3 => function.launch_holding([], &[(view, access)]),
+                    3 => function.launch([Argument::Hold(view, access)]),
                     _ => function.launch([match access {
                         Access::Read => Argument::Read(view),
                         Access::Write => Argument::Write(view),
@@ -130,7 +131,7 @@ fn admits_overlap_only_between_ordered_launches() {
         let buffer = device.alloc(Kind::Dram, 256).unwrap();
         drop(first.launch([Argument::Write(buffer.slice(..).unwrap())]).unwrap());
         // When: another ordered launch names the same bytes through indirect holdings.
-        let admitted = second.launch_holding([], &[(buffer.slice(..).unwrap(), Access::Write)]);
+        let admitted = second.launch([Argument::Hold(buffer.slice(..).unwrap(), Access::Write)]);
         // Then: admission succeeds before either completion is observed.
         assert!(
             admitted.is_ok(),
@@ -307,7 +308,7 @@ fn admits_overlap_only_between_ordered_launches() {
         );
         assert_eq!(
             function
-                .launch_holding([Argument::Write(view)], &[(view, Access::Read)])
+                .launch([Argument::Write(view), crate::Argument::Hold(view, Access::Read)])
                 .err(),
             Some(Error::Busy)
         );
@@ -466,7 +467,7 @@ async fn holds_memory_until_the_hardware_answers() {
         let alias = buffer.alias(..).unwrap();
         drop(
             function
-                .launch_holding([], &[(buffer.slice(..).unwrap(), crate::Access::Read)])
+                .launch([crate::Argument::Hold(buffer.slice(..).unwrap(), crate::Access::Read)])
                 .unwrap(),
         );
         drop(buffer);
@@ -631,11 +632,14 @@ fn rejects_indirect_memory_from_another_device_or_partial_chips() {
     let buffer = device.alloc(Kind::Dram, 256).unwrap();
     let function = function(&device);
     assert!(matches!(
-        function.launch_holding([], &[(foreign.slice(..).unwrap(), crate::Access::Read)]),
+        function.launch([crate::Argument::Hold(foreign.slice(..).unwrap(), crate::Access::Read)]),
         Err(Error::ForeignBuffer)
     ));
     assert!(matches!(
-        function.launch_holding([], &[(buffer.slice(..).unwrap().on(0).unwrap(), crate::Access::Read)]),
+        function.launch([crate::Argument::Hold(
+            buffer.slice(..).unwrap().on(0).unwrap(),
+            crate::Access::Read
+        )]),
         Err(Error::Invalid(_))
     ));
     assert!(crate::Lease::acquire([(buffer.slice(..).unwrap(), crate::Access::Write)]).is_ok());
@@ -678,10 +682,10 @@ fn rejected_launches_release_their_slot() {
         let buffer = device.alloc(Kind::Dram, 256).unwrap();
         for _ in 0..2 {
             assert!(matches!(
-                function.launch_holding(
-                    [crate::Argument::Write(buffer.slice(..).unwrap())],
-                    &[(buffer.slice(..).unwrap(), crate::Access::Read)]
-                ),
+                function.launch([
+                    crate::Argument::Write(buffer.slice(..).unwrap()),
+                    crate::Argument::Hold(buffer.slice(..).unwrap(), crate::Access::Read)
+                ]),
                 Err(Error::Busy)
             ));
             assert!(crate::Lease::acquire([(buffer.slice(..).unwrap(), crate::Access::Write)]).is_ok());

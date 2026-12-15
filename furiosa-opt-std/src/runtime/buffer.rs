@@ -200,12 +200,38 @@ impl<'a, B: Backend> DramBufferSlice<'a, B> {
         self.region.bytes.is_empty()
     }
 
+    /// [`Error::Invalid`] unless the slice covers every chip of its buffer, as a launch binds it.
+    pub(crate) fn check_every_chip(&self) -> Result<(), Error> {
+        if self.region.chips != Region::whole(self.buffer).chips {
+            return Err(Error::Invalid("a launch argument must span every chip of its buffer"));
+        }
+        Ok(())
+    }
+
     /// Every chip and byte of `buffer`.
     pub(crate) fn whole(buffer: &'a B::Buffer) -> Self {
         Self {
             region: Region::whole(buffer),
             buffer,
         }
+    }
+
+    /// The first `mid` bytes on each chip, and the rest.
+    pub(crate) fn split_at(self, mid: usize) -> (Self, Self) {
+        let Range { start, end } = self.region.bytes;
+        assert!(
+            mid <= end - start,
+            "split at {mid} past a slice of {} bytes",
+            end - start
+        );
+        let part = |bytes| Self {
+            buffer: self.buffer,
+            region: Region {
+                chips: self.region.chips,
+                bytes,
+            },
+        };
+        (part(start..start + mid), part(start + mid..end))
     }
 }
 
@@ -444,7 +470,7 @@ impl<'a> From<&'a mut HostBuffer> for HostBufferSliceMut<'a> {
     }
 }
 
-impl<B: Backend> Debug for DramBuffer<B> {
+impl<B: Runtime> Debug for DramBuffer<B> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }

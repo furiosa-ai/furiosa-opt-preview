@@ -286,7 +286,7 @@ pub fn device_send(input: TokenStream) -> TokenStream {
             fn arguments<'__a>(
                 &'__a self,
                 access: ::furiosa_opt_std::runtime::Access,
-                bind: &mut ::furiosa_opt_std::runtime::Bind<'__a, '_>,
+                bind: &mut dyn ::furiosa_opt_std::runtime::Bind<'__a>,
             ) -> ::core::result::Result<(), ::furiosa_opt_std::Error> {
                 #(::furiosa_opt_std::runtime::DeviceSend::arguments(&self.#accessors, access, bind)?;)*
                 ::core::result::Result::Ok(())

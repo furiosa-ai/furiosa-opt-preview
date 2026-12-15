@@ -243,6 +243,18 @@ pub enum Mapping {
     },
 }
 
+/// Two occurrences of the same symbol declare different sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("inconsistent {symbol} size ({first_size} and {conflicting_size})")]
+pub struct InconsistentSymbolSize {
+    /// The symbol with conflicting sizes.
+    pub symbol: Ident,
+    /// The first declared size encountered.
+    pub first_size: usize,
+    /// The next declared size that differs from the first.
+    pub conflicting_size: usize,
+}
+
 impl Mapping {
     /// The identity mapping (size 1), the unit of `pair`.
     pub const fn identity() -> Self {
@@ -436,25 +448,43 @@ impl Mapping {
 
     /// Each symbol's declared size; repeated symbols must agree.
     pub fn abstract_limits(&self) -> RSortedMap<Ident, usize> {
-        fn collect(mapping: &Mapping, out: &mut RSortedMap<Ident, usize>) {
+        Self::try_abstract_limits_of([self]).unwrap()
+    }
+
+    /// Returns the declared size of each symbol across the mappings.
+    /// Errors if repeated occurrences of a symbol declare different sizes.
+    pub fn try_abstract_limits_of<'a>(
+        mappings: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<RSortedMap<Ident, usize>, InconsistentSymbolSize> {
+        fn collect(mapping: &Mapping, out: &mut RSortedMap<Ident, usize>) -> Result<(), InconsistentSymbolSize> {
             match mapping {
                 Mapping::Symbol { symbol, size } => {
-                    assert_eq!(*out.get_or_insert(*symbol, *size), *size, "inconsistent {symbol} size");
+                    let first_size = *out.get_or_insert(*symbol, *size);
+                    if first_size != *size {
+                        return Err(InconsistentSymbolSize {
+                            symbol: *symbol,
+                            first_size,
+                            conflicting_size: *size,
+                        });
+                    }
                 }
                 Mapping::Broadcast { .. } => {}
                 Mapping::Stride { inner, .. }
                 | Mapping::Modulo { inner, .. }
                 | Mapping::Resize { inner, .. }
-                | Mapping::Padding { inner, .. } => collect(inner, out),
+                | Mapping::Padding { inner, .. } => collect(inner, out)?,
                 Mapping::Pair { left, right } => {
-                    collect(left, out);
-                    collect(right, out);
+                    collect(left, out)?;
+                    collect(right, out)?;
                 }
             }
+            Ok(())
         }
         let mut out = RSortedMap::new();
-        collect(self, &mut out);
-        out
+        for mapping in mappings {
+            collect(mapping, &mut out)?;
+        }
+        Ok(out)
     }
 
     /// Each symbol's digit span, capped by its largest-stride digit's write reach (or its declared

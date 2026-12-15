@@ -26,6 +26,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   in elements before the tail counted fetch-size reads, kept contiguous axes from merging and could
   leave a tail that was not a whole number of reads, refused with "failed to stride_exact". The axes
   now merge whole and split back within the count once the tail counts reads.
+- A write through a reshaped view of a whole tensor, `out.view_mut().reshape::<..>()`, reaches
+  `out`; it was refused with "output .. must be a mutable parameter or view". A store through a
+  tile of it, `.tile::<..>(y)`, into a parameter outside any loop reaches the parameter; it
+  compiled, but the kernel had no output.
+- A fill through a reshape of a whole DM tensor,
+  `unsafe { dm.view_mut().reshape::<..>() }.memset(..)`, fills the tensor. It was refused with
+  "output .. must be a mutable parameter or view".
+- A copy whose destination slices split two or more axes the source lacks, of different sizes,
+  compiles, as a tile copied onto `m![Xo / 2, Kb, In / 64]` slices does. It was refused with
+  `prev ([##_1=8, []=1]=8) != &sub_shape ([##_1=128, []=1]=128)`. Two such padded axes taken
+  modulo a size that divides neither live extent are still refused.
 
 ### Changed
 
@@ -35,6 +46,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `DramBufferSlice`, and `DramBufferSliceMut`. `to_hbm`, `to_hbm_view`, `hbm_chip_shuffle`, and
   `hbm_cluster_shuffle` become `to_dram`, `to_dram_view`, `dram_chip_shuffle`, and
   `dram_cluster_shuffle`.
+- `Bind` is a trait: a hand-written `DeviceSend` takes `bind: &mut dyn Bind<'a>` and hands each
+  slot to `bind.slot(slice, access)`, and memory the device reaches through a slot's contents to
+  `bind.hold(slice, access)`, which the launch holds without binding a slot.
+- `Function::launch_holding` is gone: a launch holds memory reached through an operand's contents
+  when it is supplied as `Argument::Hold(view, access)`.
 - `Cmp::LessUnsigned` and `Cmp::GreaterUnsigned` become `Cmp::LessAbs` and `Cmp::GreaterAbs`.
 - `VectorBranchTensor` becomes `VectorTagTensor`, named after the Vector Engine's tag stage
   (`vector_intra_slice_tag`) that returns it.
@@ -64,6 +80,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- `DramTensors<D, Chip, Element>` passes a runtime number of `DramTensor`s of one type to a device
+  function through one address table, which reads `len()` and selects `[i]` by a runtime index.
 - Kernel compilation uses the order written in the kernel, including in runtime loop bodies.
   This applies to direct compilation and to kernels compiled automatically by Cargo. Drop the
   `--schedule` flag from existing commands. See

@@ -343,6 +343,18 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> DramTensorView<'l, D
         read(self.inner.window.over::<D, B>(&base))
     }
 
+    /// Another view of the same window.
+    pub(crate) fn reborrow(&self) -> Self {
+        DramTensorView {
+            inner: View {
+                inner: self.inner.inner.clone(),
+                window: self.inner.window.clone(),
+                marker: PhantomData,
+            },
+            chips: PhantomData,
+        }
+    }
+
     /// Creates immutable views by splitting along a tile expression over Chip.
     #[primitive(DramTensorView::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(

@@ -263,6 +263,79 @@ pub fn sparse_gather_consecutive_axes(
 axes![QO = 128, QI = 8, QP = 4, QD = 4];
 axes![QA = 512];
 
+/// Shortens the dense list of 16 positions indexed by the outer factor of QA.
+#[device(chip = 1)]
+pub fn sparse_gather_strided_domain(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![QA / 32]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QA / 32, D]> {
+    let valid_length = valid_length.to_spm(&mut device.tdma);
+    let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QA / 32, D]> = table
+        .gather::<m![K], m![D]>()
+        .by_byte_offsets::<m![QA / 32]>(index)
+        .sparse_prefix(valid_length)
+        .to_dm(&mut device.tdma);
+    values.to_dram(&mut device.tdma)
+}
+
+/// Counts the first 13 positions of the strided index view.
+#[device(chip = 1)]
+pub fn sparse_gather_resized_domain(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![QA / 32 = 13]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![QA / 32 = 13, D]> {
+    let valid_length = valid_length.to_spm(&mut device.tdma);
+    let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![QA / 32 = 13, D]> = table
+        .gather::<m![K], m![D]>()
+        .by_byte_offsets::<m![QA / 32 = 13]>(&index.view())
+        .sparse_prefix(valid_length)
+        .to_dm(&mut device.tdma);
+    values.to_dram(&mut device.tdma)
+}
+
+axes![X = 256, Y = 8];
+
+/// Each of the 64 offsets supplies four consecutive positions on the output's X axis.
+#[device(chip = 1)]
+pub fn sparse_gather_shared_output_axis(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![K, X % 4, D]>,
+    index: &DramTensor<i32, Chip, m![X / 4 % 64]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![X, D]> {
+    let valid_length = valid_length.to_spm(&mut device.tdma);
+    let values: DmTensor<bf16, Chip, PaddedCluster, m![1 # 256], m![X, D]> = table
+        .gather::<m![K], m![X % 4, D]>()
+        .by_byte_offsets::<m![X / 4 % 64]>(index)
+        .sparse_prefix(valid_length)
+        .to_dm(&mut device.tdma);
+    values.to_dram(&mut device.tdma)
+}
+
+/// The outer digits of X and Y select an offset in X-major order. Their inner digits
+/// select the payload. DM stores a full Y before X, crossing both pairs of digits.
+#[device(chip = 1)]
+pub fn sparse_gather_interleaved_xy(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![K, X % 4, Y % 2, D]>,
+    index: &DramTensor<i32, Chip, m![X % 16 / 4, Y / 2]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![Y, X % 16, D]> {
+    let valid_length = valid_length.to_spm(&mut device.tdma);
+    let mut values = DmTensor::<bf16, Chip, PaddedCluster, m![1 # 256], m![Y, X % 16, D]>::new();
+    values.view_mut().memset(bf16::from_f32(0.0), &mut device.sub);
+    table
+        .gather::<m![K], m![X % 4, Y % 2, D]>()
+        .by_byte_offsets(index)
+        .sparse_prefix(valid_length)
+        .to_dm_view(&mut device.tdma, values.view_mut());
+    values.to_dram(&mut device.tdma)
+}
+
 /// Places the outer factor of one index axis across slices.
 #[device(chip = 1)]
 pub fn sparse_gather_outer_factor_in_slices(
@@ -533,6 +606,38 @@ pub fn sparse_gather_large_runtime_length(
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
+}
+
+/// Gathers the same prefix by explicitly tiling the DRAM index and output.
+#[device(chip = 1)]
+pub fn sparse_gather_tiled_runtime_length(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i32, Chip, m![V]>,
+    valid_length: &DramScalar<i32>,
+) -> DramTensor<bf16, Chip, m![V, D]> {
+    const HALF: i32 = 5120;
+    let valid_length = valid_length.to_spm(&mut device.tdma).max(0);
+    let mut out = DramTensor::<bf16, Chip, m![V, D]>::new();
+    for half in 0..<m![V / 5120]>::SIZE {
+        let length = (valid_length - half as i32 * HALF).clamp(0, HALF);
+        let offsets = index
+            .view()
+            .tile::<m![V / 5120], 1, m![1 # 2, V % 5120]>(half)
+            .unpad::<m![V % 5120]>();
+        let mut values = DmTensor::<bf16, Chip, PaddedCluster, m![V % 5120 / 20], m![V % 20, D]>::new();
+        values.view_mut().memset(bf16::from_f32(0.0), &mut device.sub);
+        table
+            .gather::<m![K], m![D]>()
+            .by_byte_offsets::<m![V % 5120]>(offsets)
+            .sparse_prefix(length)
+            .to_dm_view(&mut device.tdma, values.view_mut());
+        values.view().to_dram_view(
+            &mut device.tdma,
+            out.view_mut().tile::<m![V / 5120], 1, m![1 #{!} 2, V % 5120, D]>(half),
+        );
+    }
+    out
 }
 
 /// Gathers 768 indexed rows from a 512-row table.

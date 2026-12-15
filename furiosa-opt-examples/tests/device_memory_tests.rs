@@ -1,7 +1,7 @@
 //! Device memory moves the same way on either backend: a host transfer lays a tensor out as its
 //! type says, and a launch takes the memory its arguments and returns name.
 
-use furiosa_opt_examples::param::{A, B, tuple_passthrough};
+use furiosa_opt_examples::param::{A, B, dram_tensors_last, tuple_passthrough};
 use furiosa_opt_examples::pe_count::{P4, four_pe_add};
 use furiosa_opt_std::prelude::*;
 
@@ -57,6 +57,21 @@ async fn refuses_a_launch_that_writes_memory_it_reads() -> eyre::Result<()> {
     let source = Input::try_from(buffer.alias(..)?)?;
     let mut target = Input::try_from(buffer)?;
     let refused = launch(tuple_passthrough, (&mut device, (&source,)))
+        .output(&mut target)
+        .await;
+    assert!(matches!(refused, Err(Error::Device(DeviceError::Busy))), "{refused:?}");
+    Ok(())
+}
+
+/// A launch that reads tensors through an address table is refused writing one of them, as the
+/// device refuses it.
+#[tokio::test]
+async fn refuses_a_launch_that_writes_memory_a_table_references() -> eyre::Result<()> {
+    let mut device = Device::new(dram_tensors_last.topology())?;
+    let buffer = DramBuffer::alloc(&device, Input::size())?;
+    let mut target = Input::try_from(buffer.alias(..)?)?;
+    let inputs = DramTensors::new(&mut device.pdma, [Input::try_from(buffer)?]).await?;
+    let refused = launch(dram_tensors_last, (&mut device, &inputs))
         .output(&mut target)
         .await;
     assert!(matches!(refused, Err(Error::Device(DeviceError::Busy))), "{refused:?}");

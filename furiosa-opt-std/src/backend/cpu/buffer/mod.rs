@@ -173,6 +173,13 @@ impl Allocation for Buffer {
         })
     }
 
+    fn join(&self, next: &Self) -> Option<Self> {
+        (Arc::ptr_eq(&self.memory, &next.memory) && self.bytes.end == next.bytes.start).then(|| Self {
+            memory: Arc::clone(&self.memory),
+            bytes: self.bytes.start..next.bytes.end,
+        })
+    }
+
     /// A host launch writes before it returns, so its bytes are ready at once.
     fn ready(&self) -> impl Future<Output = Result<(), Error>> + Send + use<> {
         std::future::ready(Ok(()))

@@ -128,15 +128,16 @@ impl Signature {
             .iter()
             .chain(self.outputs.iter().filter(|slot| !self.inputs.contains(slot)));
         supplied(&mut |argument| {
-            let &index = bindings
-                .next()
-                .ok_or_else(|| Error::Invalid("the supplied args exceed the image signature".into()))?;
-            let slot = &self.slots[index as usize];
             let (view, write) = match argument {
+                Argument::Hold(view, access) => return arguments.hold(view, access),
                 Argument::Read(view) => (view, false),
                 Argument::Write(view) => (view, true),
                 _ => return Err(Error::Invalid("a tensor slot requires an allocation".into())),
             };
+            let &index = bindings
+                .next()
+                .ok_or_else(|| Error::Invalid("the supplied args exceed the image signature".into()))?;
+            let slot = &self.slots[index as usize];
             let has = view.kind();
             if slot.kind != has && !(slot.kind == Kind::Dram && has == Kind::DramShared) {
                 return Err(Error::Invalid(format!(

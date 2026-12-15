@@ -35,8 +35,8 @@ async fn kernel_launches_repeatedly() {
 struct FirstChip(DramBuffer);
 
 impl DeviceSend for FirstChip {
-    fn arguments<'a>(&'a self, access: Access, bind: &mut Bind<'a, '_>) -> Result<(), Error> {
-        bind(self.0.slice(0, ..)?, access)
+    fn arguments<'a>(&'a self, access: Access, bind: &mut dyn Bind<'a>) -> Result<(), Error> {
+        bind.slot(self.0.slice(0, ..)?, access)
     }
 }
 

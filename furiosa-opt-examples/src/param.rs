@@ -75,6 +75,15 @@ pub fn long_array_copy(
         .to_dram_view(&mut device.tdma, output.view_mut());
 }
 
+/// Copies the last of a runtime number of tensors, reached through their address table.
+#[device(chip = 1)]
+pub fn dram_tensors_last(
+    device: &mut Device,
+    inputs: &DramTensors<i8, Chip, m![A, B]>,
+) -> DramTensor<i8, Chip, m![A, B]> {
+    copy(device, &inputs[inputs.len() - 1])
+}
+
 #[device(chip = 1)]
 pub fn borrowed_model_passthrough(
     device: &mut Device,

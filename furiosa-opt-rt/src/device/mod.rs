@@ -81,6 +81,11 @@ impl Device {
         self.allocator.alloc(kind, len)
     }
 
+    /// Whether this device placed `buffer`; it refuses any other as [`Error::ForeignBuffer`].
+    pub fn owns(&self, buffer: &Buffer) -> bool {
+        buffer.belongs_to(&self.allocator)
+    }
+
     /// Registers pinned host memory for firmware-issued DMA on every cluster.
     ///
     /// Registration and descriptor upload happen once, before launch; launches then take its views

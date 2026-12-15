@@ -34,6 +34,10 @@ pub trait Allocation: Debug + Send + Sync + Sized {
     /// Another owner of `bytes` of every chip's range, sharing them without a copy.
     fn alias(&self, bytes: impl RangeBounds<usize>) -> Result<Self, Error>;
 
+    /// Another owner of these bytes and `next`'s, when `next` starts where these end in the same
+    /// allocation; `None` otherwise.
+    fn join(&self, next: &Self) -> Option<Self>;
+
     /// Resolves once the device work submitted before this call that writes these bytes ended.
     fn ready(&self) -> impl Future<Output = Result<(), Error>> + Send + use<Self>;
 }
@@ -68,6 +72,9 @@ pub trait Runtime: Sized + 'static {
     /// A buffer of `bytes` uninitialized bytes on every chip of `device`, of DRAM `kind`:
     /// [`Kind::DramShared`] for memory another chip's device code writes, [`Kind::Dram`] otherwise.
     fn alloc(device: &Self::Device, kind: Kind, bytes: usize) -> Result<Self::Buffer, Error>;
+
+    /// Whether `device` placed `buffer`; a launch or copy on `device` refuses any other.
+    fn owns(device: &Self::Device, buffer: &Self::Buffer) -> bool;
 
     /// Copies a batch in one runtime write, each host's bytes chip after chip in rank order;
     /// the caller checked every length, and foreign buffers are refused by the backend.

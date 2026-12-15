@@ -4,6 +4,12 @@
 //! ([`super::gather`], [`super::scatter`]) and to [`crate::tensor::memory::redistribute`]. Every
 //! conversion here checks the same thing before it moves anything: that the two placements lay their
 //! elements out in an order one transfer can produce, which is [`super::layout`]'s rule.
+//!
+//! Every copy is a primitive on a view, so it reads a whole tensor (`tensor.view()`) and a tile of
+//! one alike. `to_dm`, `to_dram` and `to_spm` are also on `DmTensor`, `DramTensor` and `SpmTensor`,
+//! as the one exception to "only a `#[primitive]` method is the interface": they are not
+//! primitives, only call the view's on `self.view()`, and exist because copying a whole tensor is
+//! too common to spell through its view.
 
 use std::marker::PhantomData;
 
@@ -57,43 +63,6 @@ impl<D: Scalar, Chip: M, Element: M, B: Backend> DramTensor<D, Chip, Element, B>
             dma,
             _marker: PhantomData,
         })
-    }
-
-    /// Converts to data memory tensor.
-    #[primitive(DramTensor::to_dm)]
-    pub fn to_dm<Cluster: M, Slice: M, Element2: M>(
-        &self,
-        dma: &mut DmaContext<{ Dma::Tensor }, B>,
-    ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
-        assert_dma_layout::<
-            D,
-            m![{ Chip }, { Element }],
-            Element,
-            m![{ Chip }, { Cluster }, { Slice }, { Element2 }],
-            Element2,
-        >(DM_WRITE_ALIGN_BYTES);
-        DmTensor::from_parts(self.read(dma).transpose(true))
-    }
-}
-
-impl<D: MaterializableScalar, Chip: M, Element: M, B: Backend> DramTensor<D, Chip, Element, B> {
-    /// Converts to a DRAM tensor. The output region's address is assigned by the backend, not the
-    /// caller.
-    #[primitive(DramTensor::to_dram)]
-    pub fn to_dram<const DMA: Dma, Element2: M>(
-        &self,
-        dma: &mut DmaContext<{ DMA }, B>,
-    ) -> DramTensor<D, Chip, Element2, B> {
-        DramTensor::from_value(dma, &self.read(dma).transpose(true))
-    }
-
-    /// Copies DRAM values directly into scratchpad memory with the requested placement.
-    #[primitive(DramTensor::to_spm)]
-    pub fn to_spm<Cluster: M, Pe: M, Element2: M>(
-        &self,
-        dma: &mut DmaContext<{ Dma::Tensor }, B>,
-    ) -> SpmTensor<D, Chip, Cluster, Pe, Element2, B> {
-        SpmTensor::new(self.read(dma).transpose(true))
     }
 }
 
@@ -181,33 +150,6 @@ impl<'l, D: MaterializableScalar, Chip: M, Element: M, B: Backend, Chips>
     }
 }
 
-impl<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend> SpmTensor<D, Chip, Cluster, Pe, Element, B> {
-    /// Copies scratchpad values directly into a fresh DRAM tensor.
-    #[primitive(SpmTensor::to_dram)]
-    pub fn to_dram<Element2: M>(&self, dma: &mut DmaContext<{ Dma::Tensor }, B>) -> DramTensor<D, Chip, Element2, B> {
-        DramTensor::from_value(dma, &self.inner.transpose(true))
-    }
-
-    /// Copies scratchpad values into a fresh tensor with a different placement or layout.
-    #[primitive(SpmTensor::to_spm)]
-    pub fn to_spm<Cluster2: M, Pe2: M, Element2: M>(
-        &self,
-        _dma: &mut DmaContext<{ Dma::Tensor }, B>,
-    ) -> SpmTensor<D, Chip, Cluster2, Pe2, Element2, B> {
-        SpmTensor::new(self.inner.transpose(true))
-    }
-
-    /// Converts to a fresh DM tensor.
-    #[primitive(SpmTensor::to_dm)]
-    pub fn to_dm<Slice2: M, Element2: M>(
-        &self,
-        _dma: &mut DmaContext<{ Dma::Tensor }, B>,
-    ) -> DmTensor<D, Chip, Cluster, Slice2, Element2, B> {
-        assert_spm_to_dm::<D, Cluster, Pe, Element, Slice2, Element2>();
-        DmTensor::from_parts(self.inner.transpose(true))
-    }
-}
-
 impl<'a, D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend>
     SpmTensorView<'a, D, Chip, Cluster, Pe, Element, B>
 {
@@ -271,37 +213,6 @@ impl<'a, D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend>
     ) {
         assert_spm_to_dm::<D, Cluster, Pe, Element, S2, E2>();
         dst.inner.transpose(self.inner, true);
-    }
-}
-
-impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DmTensor<D, Chip, Cluster, Slice, Element, B> {
-    /// Converts to a DRAM tensor. The output region's address is assigned by the backend, not the
-    /// caller.
-    #[primitive(DmTensor::to_dram)]
-    pub fn to_dram<Element2: M>(&self, dma: &mut DmaContext<{ Dma::Tensor }, B>) -> DramTensor<D, Chip, Element2, B> {
-        DramTensor::from_value(dma, &self.inner.transpose(true))
-    }
-
-    /// Converts to a fresh SPM tensor with the caller-provided PE and element mappings.
-    #[primitive(DmTensor::to_spm)]
-    pub fn to_spm<Pe2: M, Element2: M>(
-        &self,
-        _dma: &mut DmaContext<{ Dma::Tensor }, B>,
-    ) -> SpmTensor<D, Chip, Cluster, Pe2, Element2, B> {
-        assert_spm_staging::<D, Cluster, Slice, Element, Pe2, Element2>();
-        SpmTensor::new(self.inner.transpose(true))
-    }
-
-    /// Converts to a data-memory tensor with the requested dimension mappings.
-    #[primitive(DmTensor::to_dm)]
-    pub fn to_dm<Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
-        &self,
-        _dma: &mut DmaContext<{ Dma::Tensor }, B>,
-    ) -> DmTensor<D, Chip2, Cluster2, Slice2, Element2, B> {
-        assert_dm_dma_layout::<D, Chip, Cluster, Slice, Element, Chip2, Cluster2, Slice2, Element2>(
-            DM_WRITE_ALIGN_BYTES,
-        );
-        DmTensor::from_parts(self.inner.transpose(true))
     }
 }
 
@@ -418,6 +329,89 @@ pub struct ToDram<'t, D: MaterializableScalar, Element: M, Chip: M, Element2: M,
     host: &'t HostTensor<D, Element, B>,
     dma: &'t mut DmaContext<{ Dma::Pcie }, B>,
     _marker: PhantomData<(Chip, Element2)>,
+}
+
+// The exception the module documentation names: a whole tensor's copy, through its view.
+
+impl<D: MaterializableScalar, Chip: M, Element: M, B: Backend> DramTensor<D, Chip, Element, B> {
+    /// **Exception to the primitive-only interface:** calls [`DramTensorView::to_spm`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_spm<Cluster: M, Pe: M, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+    ) -> SpmTensor<D, Chip, Cluster, Pe, Element2, B> {
+        self.view().to_spm(dma)
+    }
+
+    /// **Exception to the primitive-only interface:** calls [`DramTensorView::to_dram`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_dram<const DMA: Dma, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ DMA }, B>,
+    ) -> DramTensor<D, Chip, Element2, B> {
+        self.view().to_dram(dma)
+    }
+
+    /// **Exception to the primitive-only interface:** calls [`DramTensorView::to_dm`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_dm<Cluster: M, Slice: M, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+    ) -> DmTensor<D, Chip, Cluster, Slice, Element2, B> {
+        self.view().to_dm(dma)
+    }
+}
+
+impl<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend> SpmTensor<D, Chip, Cluster, Pe, Element, B> {
+    /// **Exception to the primitive-only interface:** calls [`SpmTensorView::to_dram`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_dram<Element2: M>(&self, dma: &mut DmaContext<{ Dma::Tensor }, B>) -> DramTensor<D, Chip, Element2, B> {
+        self.view().to_dram(dma)
+    }
+
+    /// **Exception to the primitive-only interface:** calls [`SpmTensorView::to_spm`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_spm<Cluster2: M, Pe2: M, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+    ) -> SpmTensor<D, Chip, Cluster2, Pe2, Element2, B> {
+        self.view().to_spm(dma)
+    }
+
+    /// **Exception to the primitive-only interface:** calls [`SpmTensorView::to_dm`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_dm<Slice2: M, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+    ) -> DmTensor<D, Chip, Cluster, Slice2, Element2, B> {
+        self.view().to_dm(dma)
+    }
+}
+
+impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DmTensor<D, Chip, Cluster, Slice, Element, B> {
+    /// **Exception to the primitive-only interface:** calls [`DmTensorView::to_dram`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_dram<Element2: M>(&self, dma: &mut DmaContext<{ Dma::Tensor }, B>) -> DramTensor<D, Chip, Element2, B> {
+        self.view().to_dram(dma)
+    }
+
+    /// **Exception to the primitive-only interface:** calls [`DmTensorView::to_spm`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_spm<Pe2: M, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+    ) -> SpmTensor<D, Chip, Cluster, Pe2, Element2, B> {
+        self.view().to_spm(dma)
+    }
+
+    /// **Exception to the primitive-only interface:** calls [`DmTensorView::to_dm`] on
+    /// `self.view()`, the whole tensor.
+    pub fn to_dm<Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
+        &self,
+        dma: &mut DmaContext<{ Dma::Tensor }, B>,
+    ) -> DmTensor<D, Chip2, Cluster2, Slice2, Element2, B> {
+        self.view().to_dm(dma)
+    }
 }
 
 impl<'t, D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backend>

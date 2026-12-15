@@ -129,21 +129,20 @@ fn declared_domain<Domain: M>(index: IndexMapping<'_>) -> Mapping {
     domain
 }
 
-impl<'d, D: Scalar, Chip: M, DstElement: M, B: Backend, Chips> DramTensorViewMut<'d, D, Chip, DstElement, B, Chips> {
+impl<D: MaterializableScalar, Chip: M, DstElement: M, B: Backend> DramTensor<D, Chip, DstElement, B> {
     /// Starts a scatter through `IndexedAxis`, writing `Payload` per index entry.
-    /// `Payload` describes one update entry, including padding. Panics unless the view is at offset 0,
-    /// a limit of today's lowering that a DMA from a tile's start can lift.
-    #[primitive(DramTensorViewMut::scatter)]
+    /// `Payload` describes one update entry, including padding. Takes the whole tensor: today's
+    /// lowering writes from the start of it, a limit that a DMA from a tile's start can lift.
+    #[primitive(DramTensor::scatter)]
     pub fn scatter<IndexedAxis: M, Payload: M>(
-        self,
-    ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Begin, B> {
-        self.inner.assert_at_origin();
+        &mut self,
+    ) -> ScatterPlan<'_, D, Chip, DstElement, IndexedAxis, Payload, Begin, B> {
         let payload = scatter_payload(&DstElement::to_value(), &IndexedAxis::to_value())
             .unwrap_or_else(|error| panic!("{error}"));
         validate_scatter_payload(&Payload::to_value(), &payload).unwrap_or_else(|error| panic!("{error}"));
         ScatterPlan {
             destination: DramTensorViewMut {
-                inner: self.inner,
+                inner: self.view_mut().inner,
                 chips: PhantomData,
             },
             payload,
@@ -368,10 +367,7 @@ mod tests {
         let mut alias =
             DramTensor::<i32, m![1], m![K], Cpu>::try_from(crate::DramBuffer(index.buffer.alias(..).unwrap())).unwrap();
         let updates = DmTensor::<i32, m![1], m![1], m![K / 2], m![K % 2, V], Cpu>::from_parts(Tensor::from_vec(0..256));
-        let plan = table
-            .view_mut()
-            .scatter::<m![W], m![V]>()
-            .by_byte_offsets::<m![K]>(index.view());
+        let plan = table.scatter::<m![W], m![V]>().by_byte_offsets::<m![K]>(index.view());
         alias.store(&device.tdma, &Tensor::from_vec((1..=128).map(|row| row * 8)));
 
         plan.from_dm(&mut device.tdma, updates);

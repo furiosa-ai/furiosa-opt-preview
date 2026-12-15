@@ -1,7 +1,7 @@
-//! Kernels for the `DmTensorViewMut::memset` fill op.
+//! Kernels for the `DmTensor::memset` fill op.
 //!
 //! Each kernel loads a DRAM input into a 2-cluster DM region, overwrites the whole region with a
-//! typed fill `value` via `dm.view_mut().memset(..)`, relayouts it (a DM->DM copy that reads the
+//! typed fill `value` via `dm.memset(..)`, relayouts it (a DM->DM copy that reads the
 //! filled region), then writes it back. The input is fully overwritten, so the readback must be the
 //! fill value regardless of input: the signal that the fill ran. The relayout reading the
 //! just-filled region also pins the in-place fill aliasing (the consumer sees the fill, not the input).
@@ -37,7 +37,7 @@ macro_rules! memset_kernel {
         #[device(chip = 1)]
         pub fn $name(device: &mut Device, input: &In<$d>) -> Out<$d> {
             let mut dm: Dm<$d> = input.to_dm(&mut device.tdma);
-            dm.view_mut().memset($value, &mut device.sub);
+            dm.memset($value, &mut device.sub);
             let relaid: Relaid<$d> = dm.to_dm(&mut device.tdma);
             relaid.to_dram(&mut device.tdma)
         }

@@ -12,9 +12,9 @@ pub fn reinterpret(
 ) -> DramTensor<f32, m![1], m![S, R, W / 4]> {
     let landed: DmTensor<i8, m![1], m![S / 256], m![S % 256], m![R, W]> = bytes.to_dm(&mut device.tdma);
     // SAFETY (both views): each FP32 cell is the four bytes it sits on, in order.
-    let words = unsafe { landed.view().reinterpret::<f32, m![R, W / 4]>() };
-    let scales = unsafe { landed.view().reinterpret::<f32, m![R, W / 4]>() }
-        .tile::<m![R / 4], 1, m![R / 4 = 1 # 2, R % 4, W / 4]>(1);
+    let words = unsafe { landed.reinterpret::<f32, m![R, W / 4]>() };
+    let scales =
+        unsafe { landed.reinterpret::<f32, m![R, W / 4]>() }.tile::<m![R / 4], 1, m![R / 4 = 1 # 2, R % 4, W / 4]>(1);
     scales.to_dram_view(
         &mut device.tdma,
         halves

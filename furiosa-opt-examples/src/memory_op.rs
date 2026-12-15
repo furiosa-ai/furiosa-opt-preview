@@ -1,5 +1,5 @@
 //! Examples exercising memory-movement primitives that lack dedicated examples
-//! elsewhere: DM↔DM relayout ([`DmTensor::to_dm`]) and a `commit_view` into a
+//! elsewhere: DM↔DM relayout ([`DmTensorView::to_dm`]) and a `commit_view` into a
 //! down-padded tiled `view_mut` ([`commit_view_bottom_pad`]).
 
 #![expect(clippy::type_complexity)]
@@ -9,7 +9,7 @@ use furiosa_opt_std::prelude::*;
 axes![A = 256, B = 4096];
 axes![Q = 896, T = 512];
 
-/// `DmTensor::to_dm`: relayout a DM tensor's `Element` payload (DM → DM DMA copy, auto-placed).
+/// `DmTensorView::to_dm`: relayout a DM tensor's `Element` payload (DM → DM DMA copy, auto-placed).
 /// The `Slice` size is preserved (`m![A]` and `m![1 # 2, A / 2]` are both 256).
 #[device(chip = 1)]
 pub fn dm_relayout(

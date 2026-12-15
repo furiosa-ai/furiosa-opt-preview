@@ -137,12 +137,6 @@ impl<E: M> Window<E> {
         self.offset != Index::new()
     }
 
-    /// Whether the window starts where its base tensor does, as an operation that cannot follow a
-    /// view's offset requires.
-    pub(crate) fn at_origin(&self) -> bool {
-        self.window_base() == 0
-    }
-
     /// Element count of the base tensor.
     pub(crate) fn base_len(&self) -> usize {
         self.base_map.size()
@@ -207,16 +201,6 @@ impl<'l, D: Scalar, E: M, B: Backend, S> View<'l, D, E, B, S> {
             window: Window::new(),
             marker: PhantomData,
         }
-    }
-
-    /// Panics unless the view starts where its base tensor does, for an operation whose lowering
-    /// refuses a tiled input. The panic names the operation's call site.
-    #[track_caller]
-    pub(crate) fn assert_at_origin(&self) {
-        assert!(
-            self.window.at_origin(),
-            "this operation needs a view at offset 0, not a tile of one"
-        );
     }
 
     /// Panics if the view is a tile, for an operation that takes only a view of its whole tensor. The

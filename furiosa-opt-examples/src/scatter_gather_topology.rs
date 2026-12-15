@@ -31,7 +31,7 @@ pub fn one_pe_gather(
 ) -> DramTensor<bf16, OneChip, m![R1, TD]> {
     let values: DmTensor<bf16, OneChip, OneCluster, m![R1 / 2], m![R1 % 2, TD]> = table
         .gather::<m![TK], m![TD]>()
-        .by_byte_offsets::<m![R1]>(index)
+        .by_byte_offsets::<m![R1]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
@@ -48,7 +48,6 @@ pub fn one_pe_scatter(
     let data_dm: DmTensor<bf16, OneChip, OneCluster, m![R1 / 2], m![R1 % 2, TD]> = data.to_dm(&mut device.tdma);
 
     output
-        .view_mut()
         .scatter::<m![TC], m![TD]>()
         .by_byte_offsets::<m![R1]>(index.view())
         .from_dm(&mut device.tdma, data_dm);
@@ -63,7 +62,7 @@ pub fn two_pe_gather(
 ) -> DramTensor<bf16, OneChip, m![R2, TD]> {
     let values: DmTensor<bf16, OneChip, OneCluster, m![R2 / 2], m![R2 % 2, TD]> = table
         .gather::<m![TK], m![TD]>()
-        .by_byte_offsets::<m![R2]>(index)
+        .by_byte_offsets::<m![R2]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
@@ -80,7 +79,6 @@ pub fn two_pe_scatter(
     let data_dm: DmTensor<bf16, OneChip, OneCluster, m![R2 / 2], m![R2 % 2, TD]> = data.to_dm(&mut device.tdma);
 
     output
-        .view_mut()
         .scatter::<m![TC], m![TD]>()
         .by_byte_offsets::<m![R2]>(index.view())
         .from_dm(&mut device.tdma, data_dm);
@@ -95,7 +93,7 @@ pub fn four_pe_gather(
 ) -> DramTensor<bf16, OneChip, m![R4, TD]> {
     let values: DmTensor<bf16, OneChip, OneCluster, m![R4 / 2], m![R4 % 2, TD]> = table
         .gather::<m![TK], m![TD]>()
-        .by_byte_offsets::<m![R4]>(index)
+        .by_byte_offsets::<m![R4]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
@@ -112,7 +110,6 @@ pub fn four_pe_scatter(
     let data_dm: DmTensor<bf16, OneChip, OneCluster, m![R4 / 2], m![R4 % 2, TD]> = data.to_dm(&mut device.tdma);
 
     output
-        .view_mut()
         .scatter::<m![TC], m![TD]>()
         .by_byte_offsets::<m![R4]>(index.view())
         .from_dm(&mut device.tdma, data_dm);
@@ -127,7 +124,7 @@ pub fn eight_pe_gather(
 ) -> DramTensor<bf16, OneChip, m![R8, TD]> {
     let values: DmTensor<bf16, OneChip, PaddedCluster, m![R8 / 2], m![R8 % 2, TD]> = table
         .gather::<m![TK], m![TD]>()
-        .by_byte_offsets::<m![R8]>(index)
+        .by_byte_offsets::<m![R8]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
@@ -144,7 +141,6 @@ pub fn eight_pe_scatter(
     let data_dm: DmTensor<bf16, OneChip, PaddedCluster, m![R8 / 2], m![R8 % 2, TD]> = data.to_dm(&mut device.tdma);
 
     output
-        .view_mut()
         .scatter::<m![TC], m![TD]>()
         .by_byte_offsets::<m![R8]>(index.view())
         .from_dm(&mut device.tdma, data_dm);
@@ -159,7 +155,7 @@ pub fn two_chip_gather(
 ) -> DramTensor<bf16, TwoChips, m![R8, TD]> {
     let values: DmTensor<bf16, TwoChips, PaddedCluster, m![R8 / 2], m![R8 % 2, TD]> = table
         .gather::<m![TK], m![TD]>()
-        .by_byte_offsets::<m![R8]>(index)
+        .by_byte_offsets::<m![R8]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
@@ -176,7 +172,6 @@ pub fn two_chip_scatter(
     let data_dm: DmTensor<bf16, TwoChips, PaddedCluster, m![R8 / 2], m![R8 % 2, TD]> = data.to_dm(&mut device.tdma);
 
     output
-        .view_mut()
         .scatter::<m![TC], m![TD]>()
         .by_byte_offsets::<m![R8]>(index.view())
         .from_dm(&mut device.tdma, data_dm);
@@ -191,7 +186,7 @@ pub fn four_chip_gather(
 ) -> DramTensor<bf16, FourChips, m![R8, TD]> {
     let values: DmTensor<bf16, FourChips, PaddedCluster, m![R8 / 2], m![R8 % 2, TD]> = table
         .gather::<m![TK], m![TD]>()
-        .by_byte_offsets::<m![R8]>(index)
+        .by_byte_offsets::<m![R8]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)
@@ -208,7 +203,6 @@ pub fn four_chip_scatter(
     let data_dm: DmTensor<bf16, FourChips, PaddedCluster, m![R8 / 2], m![R8 % 2, TD]> = data.to_dm(&mut device.tdma);
 
     output
-        .view_mut()
         .scatter::<m![TC], m![TD]>()
         .by_byte_offsets::<m![R8]>(index.view())
         .from_dm(&mut device.tdma, data_dm);

@@ -38,18 +38,22 @@ fn reduce_scatter_dm(
 ) -> DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, D]> {
     // Round k routes source chip (target + k) % 4 to each target chip.
     let round0 = full
+        .view()
         .chip_shuffle([0, 1, 2, 3])
         .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm::<m![C, D]>(&mut device.tdma);
     let round1 = full
+        .view()
         .chip_shuffle([1, 2, 3, 0])
         .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm::<m![C, D]>(&mut device.tdma);
     let round2 = full
+        .view()
         .chip_shuffle([2, 3, 0, 1])
         .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm::<m![C, D]>(&mut device.tdma);
     let round3 = full
+        .view()
         .chip_shuffle([3, 0, 1, 2])
         .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm::<m![C, D]>(&mut device.tdma);
@@ -111,9 +115,18 @@ pub fn all_gather_after_reduce_scatter(
 #[device(chip = 4)]
 pub fn all_reduce(device: &mut Device, dram: &DramTensor<i32, m![A], m![C, D]>) -> DramTensor<i32, m![A], m![C, D]> {
     let round0: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, D]> = dram.to_dm(&mut device.tdma);
-    let round1 = round0.chip_shuffle([1, 2, 3, 0]).to_dm::<m![C, D]>(&mut device.tdma);
-    let round2 = round0.chip_shuffle([2, 3, 0, 1]).to_dm::<m![C, D]>(&mut device.tdma);
-    let round3 = round0.chip_shuffle([3, 0, 1, 2]).to_dm::<m![C, D]>(&mut device.tdma);
+    let round1 = round0
+        .view()
+        .chip_shuffle([1, 2, 3, 0])
+        .to_dm::<m![C, D]>(&mut device.tdma);
+    let round2 = round0
+        .view()
+        .chip_shuffle([2, 3, 0, 1])
+        .to_dm::<m![C, D]>(&mut device.tdma);
+    let round3 = round0
+        .view()
+        .chip_shuffle([3, 0, 1, 2])
+        .to_dm::<m![C, D]>(&mut device.tdma);
 
     let mut sum01 = DmTensor::new();
     let mut sum012 = DmTensor::new();
@@ -133,11 +146,17 @@ pub fn butterfly_all_reduce(
     dram: &DramTensor<i32, m![A], m![C, D]>,
 ) -> DramTensor<i32, m![A], m![C, D]> {
     let partials: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, D]> = dram.to_dm(&mut device.tdma);
-    let swapped = partials.chip_shuffle([1, 0, 3, 2]).to_dm::<m![C, D]>(&mut device.tdma);
+    let swapped = partials
+        .view()
+        .chip_shuffle([1, 0, 3, 2])
+        .to_dm::<m![C, D]>(&mut device.tdma);
     let mut first: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, D]> = DmTensor::new();
     add_pair(device, &swapped, &partials, &mut first);
 
-    let swapped = first.chip_shuffle([2, 3, 0, 1]).to_dm::<m![C, D]>(&mut device.tdma);
+    let swapped = first
+        .view()
+        .chip_shuffle([2, 3, 0, 1])
+        .to_dm::<m![C, D]>(&mut device.tdma);
     let mut sum: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, D]> = DmTensor::new();
     add_pair(device, &swapped, &first, &mut sum);
     sum.to_dram(&mut device.tdma)
@@ -153,7 +172,8 @@ pub fn shuffle_slice_middle(
     let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, B, D]> =
         dram.to_dram::<_, m![C, B, D]>(&mut device.tdma).to_dm(&mut device.tdma);
     let mut output: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, D]> = DmTensor::new();
-    full.chip_shuffle([1, 2, 3, 0])
+    full.view()
+        .chip_shuffle([1, 2, 3, 0])
         .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm_view(&mut device.tdma, output.view_mut());
     output.to_dram(&mut device.tdma)
@@ -168,8 +188,9 @@ pub fn shuffle_slice_middle_place(
     let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, B, D]> =
         dram.to_dram::<_, m![C, B, D]>(&mut device.tdma).to_dm(&mut device.tdma);
     let mut placed: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![C, B, D]> = DmTensor::new();
-    placed.view_mut().memset(0, &mut device.sub);
-    full.chip_shuffle([1, 2, 3, 0])
+    placed.memset(0, &mut device.sub);
+    full.view()
+        .chip_shuffle([1, 2, 3, 0])
         .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm_view(
             &mut device.tdma,
@@ -187,7 +208,8 @@ pub fn shuffle_slice_identity(
     dram: &DramTensor<i32, m![A], m![B, C, D]>,
 ) -> DramTensor<i32, m![A], m![C, D]> {
     let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![B, C, D]> = dram.to_dm(&mut device.tdma);
-    full.chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
+    full.view()
+        .chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm::<m![C, D]>(&mut device.tdma)
         .to_dram(&mut device.tdma)
 }
@@ -214,7 +236,8 @@ pub fn shuffle_slice_noncontiguous_axes(
     dram: &DramTensor<i32, m![A], m![B, X, C, D]>,
 ) -> DramTensor<i32, m![A], m![X, D]> {
     let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![B, X, C, D]> = dram.to_dm(&mut device.tdma);
-    full.chip_shuffle([1, 2, 3, 0])
+    full.view()
+        .chip_shuffle([1, 2, 3, 0])
         .chip_slice::<m![B], m![X, C, D]>([0, 1, 2, 3])
         .chip_slice::<m![C], m![X, D]>([3, 0, 5, 7])
         .to_dm::<m![X, D]>(&mut device.tdma)
@@ -229,8 +252,37 @@ pub fn shuffle_slice_padded_tail(
     dram: &DramTensor<i32, m![A], m![B, C, D]>,
 ) -> DramTensor<i32, m![A], m![C, D]> {
     let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![B, C, D # 16]> = dram.to_dm(&mut device.tdma);
-    full.chip_shuffle([0, 1, 2, 3])
+    full.view()
+        .chip_shuffle([0, 1, 2, 3])
         .chip_slice::<m![B], m![C, D # 16]>([0, 1, 2, 3])
         .to_dm::<m![C, D # 16]>(&mut device.tdma)
+        .to_dram(&mut device.tdma)
+}
+
+/// Shuffles chips from a tile at `X = 1`, an offset inside `Element`.
+#[device(chip = 4)]
+pub fn chip_shuffle_element_tile(
+    device: &mut Device,
+    dram: &DramTensor<i32, m![A], m![B, X, C, D]>,
+) -> DramTensor<i32, m![A], m![B, C, D]> {
+    let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![B, X, C, D]> = dram.to_dm(&mut device.tdma);
+    full.view()
+        .tile::<m![X], 1, m![B, X = 1 # 2, C, D]>(1u32)
+        .chip_shuffle([1, 2, 3, 0])
+        .to_dm::<m![B, X = 1 # 2, C, D]>(&mut device.tdma)
+        .to_dram(&mut device.tdma)
+}
+
+/// Shuffles chips from a tile at `B = 2`, an offset on the outermost `Element` axis.
+#[device(chip = 4)]
+pub fn chip_shuffle_outer_tile(
+    device: &mut Device,
+    dram: &DramTensor<i32, m![A], m![B, X, C, D]>,
+) -> DramTensor<i32, m![A], m![X, C, D]> {
+    let full: DmTensor<i32, m![A], m![1 # 2], m![1 # 256], m![B, X, C, D]> = dram.to_dm(&mut device.tdma);
+    full.view()
+        .tile::<m![B], 1, m![B = 1 # 4, X, C, D]>(2u32)
+        .chip_shuffle([3, 0, 1, 2])
+        .to_dm::<m![B = 1 # 4, X, C, D]>(&mut device.tdma)
         .to_dram(&mut device.tdma)
 }

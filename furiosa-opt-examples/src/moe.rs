@@ -26,7 +26,7 @@ pub fn bounded_dynamic_expert_loop(
 ) -> DramTensor<i32, Chip, m![Slice, Group, Width]> {
     let input = input.to_dm::<Cluster, m![Slice], m![Group, Width]>(&mut device.tdma);
     let mut output = DmTensor::<i32, Chip, Cluster, m![Slice], m![Group, Width]>::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
 
     let active_experts = active_experts.to_spm(&mut device.tdma);
     for group in 0..Group::SIZE {
@@ -59,7 +59,7 @@ pub fn unrolled_bounded_dynamic_expert_loop(
 ) -> DramTensor<i32, Chip, m![Slice, Group, Width]> {
     let input = input.to_dm::<Cluster, m![Slice], m![Group, Width]>(&mut device.tdma);
     let mut output = DmTensor::<i32, Chip, Cluster, m![Slice], m![Group, Width]>::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
 
     let active_experts = active_experts.to_spm(&mut device.tdma);
     #[unroll]
@@ -121,7 +121,7 @@ pub fn bounded_dynamic_matmul(
     let weight: DmTensor<bf16, Chip, Cluster, m![Slice], m![Expert, MatmulOut, MatmulRed]> =
         weight.to_dm(&mut device.tdma);
     let mut output: DmTensor<f32, Chip, Cluster, m![Slice], m![Expert, MatmulOut]> = DmTensor::new();
-    output.view_mut().memset(0.0, &mut device.sub);
+    output.memset(0.0, &mut device.sub);
 
     let active_experts = active_experts.to_spm(&mut device.tdma);
     for expert in 0..Expert::SIZE {
@@ -161,10 +161,10 @@ pub fn bounded_dynamic_matmul(
 #[device(chip = 1, pe = 1)]
 pub fn scalar_guard_one_chip(device: &mut Device, value: DramScalar<i32>) -> DramTensor<i32, m![1], m![ScalarOutput]> {
     let mut output: DmTensor<i32, m![1], m![1], m![64], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let value = value.to_spm(&mut device.tdma);
     if value > 0 {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }
@@ -173,10 +173,10 @@ pub fn scalar_guard_one_chip(device: &mut Device, value: DramScalar<i32>) -> Dra
 #[device(chip = 1, pe = 1)]
 pub fn bool_scalar_guard(device: &mut Device, enabled: &DramScalar<bool>) -> DramTensor<i32, m![1], m![ScalarOutput]> {
     let mut output: DmTensor<i32, m![1], m![1], m![64], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let enabled = enabled.to_spm(&mut device.tdma);
     if enabled {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }
@@ -188,10 +188,10 @@ pub fn scalar_guard_all_chips(
     value: &DramScalar<i32>,
 ) -> DramTensor<i32, m![4], m![ChipScalarOutput]> {
     let mut output: DmTensor<i32, m![4], m![2], m![256], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let value = value.to_spm(&mut device.tdma);
     if value > 0 {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }
@@ -203,10 +203,10 @@ pub fn signed_to_unsigned_guard(
     value: &DramScalar<i32>,
 ) -> DramTensor<i32, m![1], m![ScalarOutput]> {
     let mut output: DmTensor<i32, m![1], m![1], m![64], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let value = value.to_spm(&mut device.tdma);
     if (value as u32) > 0 {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }
@@ -215,10 +215,10 @@ pub fn signed_to_unsigned_guard(
 #[device(chip = 1, pe = 1)]
 pub fn u32_to_usize_guard(device: &mut Device, value: &DramScalar<u32>) -> DramTensor<i32, m![1], m![ScalarOutput]> {
     let mut output: DmTensor<i32, m![1], m![1], m![64], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let value = value.to_spm(&mut device.tdma) as usize;
     if value + 1 > u32::MAX as usize {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }
@@ -227,10 +227,10 @@ pub fn u32_to_usize_guard(device: &mut Device, value: &DramScalar<u32>) -> DramT
 #[device(chip = 1, pe = 1)]
 pub fn u64_scalar_guard(device: &mut Device, value: &DramScalar<u64>) -> DramTensor<i32, m![1], m![ScalarOutput]> {
     let mut output: DmTensor<i32, m![1], m![1], m![64], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let value = value.to_spm(&mut device.tdma);
     if value > u32::MAX as u64 {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }
@@ -239,10 +239,10 @@ pub fn u64_scalar_guard(device: &mut Device, value: &DramScalar<u64>) -> DramTen
 #[device(chip = 1, pe = 1)]
 pub fn i64_scalar_guard(device: &mut Device, value: &DramScalar<i64>) -> DramTensor<i32, m![1], m![ScalarOutput]> {
     let mut output: DmTensor<i32, m![1], m![1], m![64], m![2]> = DmTensor::new();
-    output.view_mut().memset(0, &mut device.sub);
+    output.memset(0, &mut device.sub);
     let value = value.to_spm(&mut device.tdma);
     if value < 0 {
-        output.view_mut().memset(1, &mut device.sub);
+        output.memset(1, &mut device.sub);
     }
     output.to_dram(&mut device.tdma)
 }

@@ -177,7 +177,6 @@ pub(crate) fn apply_rope(
         .commit();
 
     k_cache
-        .view_mut()
         .scatter::<m![T], m![N, 1 # 32, D]>()
         .by_byte_offsets::<m![1]>(kv_offset.view())
         .from_dm(&mut device.tdma, result_k);

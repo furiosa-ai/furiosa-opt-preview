@@ -36,7 +36,7 @@ fn reduce_scatter_dm(
 ) -> DmTensor<i32, m![1], m![A], m![1 # 256], m![C, D]> {
     let local = full.asymmetric_cluster_slice::<m![B], m![C, D]>(&mut device.sub, &[0, 1]);
     let remote = full.asymmetric_cluster_slice::<m![B], m![C, D]>(&mut device.sub, &[1, 0]);
-    let remote = remote.cluster_swap().to_dm::<m![C, D]>(&mut device.tdma);
+    let remote = remote.view().cluster_swap().to_dm::<m![C, D]>(&mut device.tdma);
 
     let mut shard = DmTensor::new();
     add_pair(device, &remote, &local, &mut shard);
@@ -97,10 +97,40 @@ pub fn all_reduce(
     dram: &DramTensor<i32, m![1], m![A, C, D]>,
 ) -> DramTensor<i32, m![1], m![A, C, D]> {
     let partials: DmTensor<i32, m![1], m![A], m![1 # 256], m![C, D]> = dram.to_dm(&mut device.tdma);
-    let remote = partials.cluster_swap().to_dm::<m![C, D]>(&mut device.tdma);
+    let remote = partials.view().cluster_swap().to_dm::<m![C, D]>(&mut device.tdma);
 
     let mut sum: DmTensor<i32, m![1], m![A], m![1 # 256], m![C, D]> = DmTensor::new();
     add_pair(device, &partials, &remote, &mut sum);
     sum.to_dram(&mut device.tdma)
 }
 // ANCHOR_END: all_reduce
+
+axes![X = 2];
+
+/// Swaps clusters from a tile at `X = 1`, an offset inside `Element`.
+#[device(chip = 1)]
+pub fn cluster_swap_element_tile(
+    device: &mut Device,
+    dram: &DramTensor<i32, m![1], m![A, B, X, C, D]>,
+) -> DramTensor<i32, m![1], m![A, B, C, D]> {
+    let full: DmTensor<i32, m![1], m![A], m![1 # 256], m![B, X, C, D]> = dram.to_dm(&mut device.tdma);
+    full.view()
+        .tile::<m![X], 1, m![B, X = 1 # 2, C, D]>(1u32)
+        .cluster_swap()
+        .to_dm::<m![B, X = 1 # 2, C, D]>(&mut device.tdma)
+        .to_dram(&mut device.tdma)
+}
+
+/// Selects one `B` per cluster from a tile at `X = 1`, an offset inside `Element`.
+#[device(chip = 1)]
+pub fn cluster_slice_element_tile(
+    device: &mut Device,
+    dram: &DramTensor<i32, m![1], m![A, B, X, C, D]>,
+) -> DramTensor<i32, m![1], m![A, C, D]> {
+    let full: DmTensor<i32, m![1], m![A], m![1 # 256], m![B, X, C, D]> = dram.to_dm(&mut device.tdma);
+    full.view()
+        .tile::<m![X], 1, m![B, X = 1 # 2, C, D]>(1u32)
+        .cluster_slice::<m![B], m![X = 1 # 2, C, D]>([1, 0])
+        .to_dm::<m![X = 1 # 2, C, D]>(&mut device.tdma)
+        .to_dram(&mut device.tdma)
+}

@@ -16,7 +16,7 @@ See [Optimizations](#optimizations) for transfer throughput considerations.
 ## Interface
 
 A DMA transfer takes a tensor in one memory tier and produces a tensor in another (or the same) tier.
-The kernel writer calls `.to_dm()`, `.to_dram()`, or related methods on the source tensor, passing in a `DmaContext`:
+The kernel writer calls `.to_dm()`, `.to_dram()`, or related methods on a view of the source tensor, `tensor.view()` or a tile of it, passing in a `DmaContext`. A whole tensor also has `to_dm`, `to_dram` and `to_spm` itself, as shorthands for `tensor.view().to_*()`:
 - `Device::tdma`: Tensor DMA context for on-chip transfers (DRAM ↔ DRAM, DRAM ↔ DM, DM ↔ DM, DM ↔ SPM).
 - `Device::pdma`: PCIe DMA context for host ↔ DRAM transfers (see [PCIe DMA](#pcie-dma)).
 
@@ -501,13 +501,13 @@ Choose an operation by the dimension that supplies the source or the selected `E
 
 | API | Meaning | Shape effect | Execution |
 | --- | --- | --- | --- |
-| `source.chip_shuffle(sources)` | Select one source chip for each target chip | None | Deferred Tensor DMA |
-| `source.cluster_swap()` | Exchange source clusters 0 and 1 within each chip | None | Deferred Tensor DMA |
-| `source.chip_slice::<Axis, Output>(indices)` | Select one `Axis` coordinate for each target chip | Change `Element` to `Output` | Deferred Tensor DMA |
-| `source.cluster_slice::<Axis, Output>(indices)` | Select one `Axis` coordinate for each target cluster | Change `Element` to `Output` | Deferred Tensor DMA |
+| `tensor.view().chip_shuffle(sources)` | Select one source chip for each target chip | None | Deferred Tensor DMA |
+| `tensor.view().cluster_swap()` | Exchange source clusters 0 and 1 within each chip | None | Deferred Tensor DMA |
+| `tensor.view().chip_slice::<Axis, Output>(indices)` | Select one `Axis` coordinate for each target chip | Change `Element` to `Output` | Deferred Tensor DMA |
+| `tensor.view().cluster_slice::<Axis, Output>(indices)` | Select one `Axis` coordinate for each target cluster | Change `Element` to `Output` | Deferred Tensor DMA |
 | `tensor.asymmetric_chip_slice::<Axis, Output>(...)` | Select one local `Axis` coordinate for each chip | Remove `Axis` from `Element` | Immediate sub-context parallel copy |
 | `tensor.asymmetric_cluster_slice::<Axis, Output>(...)` | Select one local `Axis` coordinate for each cluster | Remove `Axis` from `Element` | Immediate sub-context parallel copy |
-| `source.dram_chip_shuffle(dma, sources)` | Select one source chip for each target DRAM chip | None | Immediate DRAM DMA |
+| `tensor.dram_chip_shuffle(dma, sources)` | Select one source chip for each target DRAM chip | None | Immediate DRAM DMA |
 
 In this table, `source` may be a tensor or a view.
 An SRAM view may contain an `Element` tile, while `Chip` and `Cluster` tiles are not supported as redistribution inputs.
@@ -555,13 +555,13 @@ fn chip_shuffle(
     device: &mut Device,
     dm: &DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![B, C, D]>,
 ) -> DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![B, C, D]> {
-    dm.chip_shuffle([1, 2, 3, 0]).to_dm(&mut device.tdma)
+    dm.view().chip_shuffle([1, 2, 3, 0]).to_dm(&mut device.tdma)
 }
 ```
 
 #### DRAM Chip Shuffle
 
-`DramTensor::dram_chip_shuffle` and `DramTensorView::dram_chip_shuffle` copy each target chip slot from the source chip selected by `sources` and return a fresh `DramTensor` with the same `Chip` and `Element` mappings.
+`DramTensor::dram_chip_shuffle` copies each target chip slot of the whole tensor from the source chip selected by `sources` and return a fresh `DramTensor` with the same `Chip` and `Element` mappings.
 The source list follows `sources[target_chip] = source_chip` and must be a permutation of every position in `Chip`.
 Inter-chip shuffles use the system-wide global chip IDs.
 
@@ -610,7 +610,7 @@ fn cluster_swap(
     device: &mut Device,
     dm: &DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![B, C, D]>,
 ) -> DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![B, C, D]> {
-    dm.cluster_swap().to_dm(&mut device.tdma)
+    dm.view().cluster_swap().to_dm(&mut device.tdma)
 }
 ```
 
@@ -636,7 +636,7 @@ fn chip_slice(
     device: &mut Device,
     dm: &DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![B, C, D]>,
 ) -> DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![C, D]> {
-    dm.chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
+    dm.view().chip_slice::<m![B], m![C, D]>([0, 1, 2, 3])
         .to_dm(&mut device.tdma)
 }
 ```
@@ -661,7 +661,7 @@ fn cluster_slice(
     device: &mut Device,
     dm: &DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![B, C, D]>,
 ) -> DmTensor<i32, m![ChipAxis], m![ClusterAxis], m![1 # 256], m![C, D]> {
-    dm.cluster_slice::<m![B], m![C, D]>([1, 0])
+    dm.view().cluster_slice::<m![B], m![C, D]>([1, 0])
         .to_dm(&mut device.tdma)
 }
 ```
@@ -791,7 +791,7 @@ fn gather_minimal(
 ) -> DmTensor<bf16, m![1], m![1 # 2], m![D / 2], m![D % 2, P]> {
     table
         .gather::<m![I], m![P]>()
-        .by_byte_offsets::<m![D]>(index)
+        .by_byte_offsets::<m![D]>(index.view())
         .to_dm(&mut device.tdma)
 }
 
@@ -805,7 +805,6 @@ fn scatter_minimal(
         updates.to_dm(&mut device.tdma);
 
     destination
-        .view_mut()
         .scatter::<m![I], m![P]>()
         .by_byte_offsets::<m![D]>(index.view())
         .from_dm(&mut device.tdma, updates_dm);
@@ -841,7 +840,6 @@ fn scatter_spm(
         index_dm.to_spm(&mut device.tdma);
 
     destination
-        .view_mut()
         .scatter::<m![I], m![P]>()
         .by_positions::<m![D]>(&index_spm)
         .from_dm(&mut device.tdma, updates_dm);
@@ -857,7 +855,6 @@ fn scatter_consecutive_axes(
         updates.to_dm(&mut device.tdma);
 
     destination
-        .view_mut()
         .scatter::<m![I, F], m![P]>()
         .by_byte_offsets::<m![D]>(index.view())
         .from_dm(&mut device.tdma, updates_dm);
@@ -874,7 +871,6 @@ fn scatter_split_domain(
         updates.to_dm(&mut device.tdma);
 
     destination
-        .view_mut()
         .scatter::<m![I], m![F, P]>()
         .by_byte_offsets::<m![D]>(index.view())
         .from_dm(&mut device.tdma, updates_dm);
@@ -921,7 +917,7 @@ Neither list may have padding: every domain position holds a value.
 
 #### A gather's domain, from a DRAM index
 
-The index is `DramTensor<i32, Chip, Domain>`, which has no `Cluster` or `Slice`.
+The index is a `DramTensorView<i32, Chip, Domain>`, a tile of an index tensor included, which has no `Cluster` or `Slice`.
 Its element mapping is the domain.
 `by_byte_offsets` infers `Domain` from the index and also accepts it as an annotation.
 The annotation names the index's own type, so it must be spelled the way the index is.
@@ -997,7 +993,7 @@ async fn gather_first_five(
     let valid_length = valid_length.to_spm(&mut device.tdma);
     Ok(table
         .gather::<m![I], m![P]>()
-        .by_byte_offsets::<m![D]>(index)
+        .by_byte_offsets::<m![D]>(index.view())
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma))
 }

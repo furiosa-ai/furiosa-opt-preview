@@ -143,14 +143,32 @@ impl<D: MaterializableScalar, Chip: M, Element: M, B: Backend> DramTensor<D, Chi
         }
     }
 
-    /// Redistributes DRAM chip slots by DMA: `shuffle_pattern[target] = source`.
+    /// Redistributes DRAM chip slots by DMA: `shuffle_pattern[target] = source`. Takes the whole
+    /// tensor: the device moves whole chip slots from the start of it.
+    /// Panics unless the pattern is a permutation of every position in `Chip`.
     #[primitive(DramTensor::dram_chip_shuffle)]
     pub fn dram_chip_shuffle<const CHIP_DIM: usize, const DMA: Dma>(
         &self,
         dma: &mut DmaContext<{ DMA }, B>,
         shuffle_pattern: &[usize; CHIP_DIM],
     ) -> DramTensor<D, Chip, Element, B> {
-        self.view().dram_chip_shuffle(dma, shuffle_pattern)
+        assert_chip_shuffle_pattern(shuffle_pattern, Chip::SIZE);
+        let mut shuffled: DramTensor<D, Chip, Element, B> = DramTensor::new();
+
+        for (target_chip_idx, source_chip_idx) in shuffle_pattern.iter().enumerate() {
+            self.view()
+                .chip_tile::<Chip, 1, Padding<Identity, Broadcast<CHIP_DIM>>>(*source_chip_idx)
+                .to_dram_view(
+                    dma,
+                    shuffled
+                        .view_mut()
+                        .chip_tile::<Chip, 1, Padding<Identity, Broadcast<CHIP_DIM>, { PaddingKind::Bottom }>>(
+                            target_chip_idx,
+                        ),
+                );
+        }
+
+        shuffled
     }
 }
 
@@ -343,18 +361,6 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> DramTensorView<'l, D
         read(self.inner.window.over::<D, B>(&base))
     }
 
-    /// Another view of the same window.
-    pub(crate) fn reborrow(&self) -> Self {
-        DramTensorView {
-            inner: View {
-                inner: self.inner.inner.clone(),
-                window: self.inner.window.clone(),
-                marker: PhantomData,
-            },
-            chips: PhantomData,
-        }
-    }
-
     /// Creates immutable views by splitting along a tile expression over Chip.
     #[primitive(DramTensorView::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(
@@ -460,38 +466,6 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> DramTensorView<'l, D
             },
             chips: PhantomData,
         }
-    }
-}
-
-impl<'l, D: MaterializableScalar, Chip: M, Element: M, B: Backend, Chips>
-    DramTensorView<'l, D, Chip, Element, B, Chips>
-{
-    /// Redistributes DRAM chip slots by DMA: `shuffle_pattern[target] = source`.
-    /// Panics unless the pattern is a permutation of every position in `Chip`, or unless the view is
-    /// at offset 0, a limit of today's lowering that a DMA from a tile's start can lift.
-    #[primitive(DramTensorView::dram_chip_shuffle)]
-    pub fn dram_chip_shuffle<const CHIP_DIM: usize, const DMA: Dma>(
-        self,
-        dma: &mut DmaContext<{ DMA }, B>,
-        shuffle_pattern: &[usize; CHIP_DIM],
-    ) -> DramTensor<D, Chip, Element, B> {
-        self.inner.assert_at_origin();
-        assert_chip_shuffle_pattern(shuffle_pattern, Chip::SIZE);
-        let mut shuffled: DramTensor<D, Chip, Element, B> = DramTensor::new();
-
-        for (target_chip_idx, source_chip_idx) in shuffle_pattern.iter().enumerate() {
-            self.chip_tile::<Chip, 1, Padding<Identity, Broadcast<CHIP_DIM>>>(*source_chip_idx)
-                .to_dram_view(
-                    dma,
-                    shuffled
-                        .view_mut()
-                        .chip_tile::<Chip, 1, Padding<Identity, Broadcast<CHIP_DIM>, { PaddingKind::Bottom }>>(
-                            target_chip_idx,
-                        ),
-                );
-        }
-
-        shuffled
     }
 }
 

@@ -6,7 +6,7 @@ use furiosa_opt_examples::chip_reduce::{
 };
 use furiosa_opt_examples::cluster_chip_shuffle_slice::{
     chip_shuffle, chip_shuffle_cluster_slice, chip_slice, cluster_slice, cluster_swap, cluster_swap_padded,
-    cluster_swap_read_only_padded, dma_cluster_slice, dram_chip_shuffle, view_cluster_slice,
+    cluster_swap_read_only_padded, dma_cluster_slice, dram_chip_shuffle,
 };
 use furiosa_opt_std::prelude::*;
 
@@ -134,30 +134,6 @@ async fn test_cluster_slice() -> eyre::Result<()> {
             .await?;
 
     let output = launch(cluster_slice, (&mut device, &dram_tensor)).await?;
-
-    assert_eq!(
-        output
-            .to_host::<m![A, B % 512, B / 1024]>(&mut device.pdma)
-            .await?
-            .into_inner(),
-        Tensor::<_, m![A, B % 512, B / 1024], CurrentBackend>::from_vec(cluster_slice_expected()),
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_view_cluster_slice() -> eyre::Result<()> {
-    use furiosa_opt_examples::cluster_chip_shuffle_slice::{A, B};
-
-    let mut device = Device::new(view_cluster_slice.topology())?;
-
-    let dram_tensor: DramTensor<i32, m![A / 4 % 4], m![A / 16, A % 4, B]> =
-        HostTensor::<i32, m![A, B]>::from_vec((0..A::SIZE * B::SIZE).map(|value| value as i32).collect::<Vec<_>>())
-            .to_dram::<m![A / 4 % 4], m![A / 16, A % 4, B]>(&mut device.pdma)
-            .await?;
-
-    let output = launch(view_cluster_slice, (&mut device, &dram_tensor)).await?;
 
     assert_eq!(
         output

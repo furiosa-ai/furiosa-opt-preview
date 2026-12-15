@@ -30,13 +30,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `out`; it was refused with "output .. must be a mutable parameter or view". A store through a
   tile of it, `.tile::<..>(y)`, into a parameter outside any loop reaches the parameter; it
   compiled, but the kernel had no output.
-- A fill through a reshape of a whole DM tensor,
-  `unsafe { dm.view_mut().reshape::<..>() }.memset(..)`, fills the tensor. It was refused with
-  "output .. must be a mutable parameter or view".
 - A copy whose destination slices split two or more axes the source lacks, of different sizes,
   compiles, as a tile copied onto `m![Xo / 2, Kb, In / 64]` slices does. It was refused with
   `prev ([##_1=8, []=1]=8) != &sub_shape ([##_1=128, []=1]=128)`. Two such padded axes taken
   modulo a size that divides neither live extent are still refused.
+- A Tensor Unit fetch from a tensor whose `Slice` pads an axis past its next power of two, such as
+  three live slices on `m![New / 64 # 256]`, compiles; it was refused with "invalid partitioning
+  shape volume".
+- A gather or scatter compiles when its data-memory side spreads over a slice count that is not a
+  power of two (160 of 256 slices, say), in one partition axis or several. It stopped with an
+  internal compiler error in DMA segmentation.
 
 ### Changed
 
@@ -77,6 +80,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Ordered launches use the same admission rules for `DramShared`, `Dram`, and `Sram`, including
   on multiple chips. Peer-shared memory no longer has a separate exclusion or retry path;
   executables must order peer accesses before the next launch can reuse the memory.
+- `gather::<..>().by_byte_offsets(index)` takes the index as a `DramTensorView`, a tile of an
+  index tensor included, instead of `&DramTensor`: pass `index.view()`.
+- An operation that takes only a whole tensor is a method of the tensor, not of its view, so a tile
+  passed to it no longer compiles instead of panicking or failing translation.
+  `dm.view_mut().memset(..)` becomes `dm.memset(..)`, and `dst.view_mut().scatter::<..>()`
+  becomes `dst.scatter::<..>()`. `DramTensorView::dram_chip_shuffle` is gone: call
+  `DramTensor::dram_chip_shuffle`. To fill through a reshape, reshape the tensor, fill it, and
+  reshape it back.
+- An operation that also takes a tile is a method of the view. `chip_shuffle`, `chip_slice`,
+  `cluster_slice` and `cluster_swap` of `DmTensor` are removed: call them on `tensor.view()`.
+  `to_dm`, `to_dram` and `to_spm` stay on `DmTensor`, `DramTensor` and `SpmTensor` as the one
+  exception, no longer primitives but calls of the view's on `tensor.view()`.
 
 ### Added
 
@@ -103,13 +118,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `tile::<m![L], 1, m![L = 1 # 4, A]>(at).unpad::<m![A]>()` is one layer of a layer-major stack,
   at a compile-time or run-time `at`. A reshape of a tiled DRAM view, which keeps the volume, now
   compiles on the device too.
-- `DmTensorView::asymmetric_chip_slice` and `DmTensorView::asymmetric_cluster_slice` select from a
-  view as the owned tensor's methods do. The view must start at its tensor's offset 0.
 - `GatherPlan::to_dm_view(dma, destination)` gathers into an existing data-memory view and leaves
   the rest of its tensor unchanged.
-- `DmTensorView::reinterpret::<D2, Element2>()` reads a view's bytes as another scalar without
-  moving them. `Element` cells of `D` and `Element2` cells of `D2` must span the same bytes, and
-  the view must not be a tile; tile the result to pick cells.
+- `DmTensor::reinterpret::<D2, Element2>()` views a tensor's bytes as another scalar without
+  moving them. `Element` cells of `D` and `Element2` cells of `D2` must span the same bytes; tile
+  the result to pick cells.
 - `to_vrf` and `to_vrf_view` support `i4` storage alongside `f32` and `i32`, including from
   finalized Vector Engine output. VRF operand reads still accept only `f32` and `i32`.
 - A device `for` loop may end at a value known only at run time, such as `0..count`; on the device,

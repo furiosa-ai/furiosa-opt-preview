@@ -69,11 +69,11 @@ axes![S = 64, T2 = 2, P = 8];
 fn write_with_zero_tail<'l>(
     stream: VectorFinalTensor<'l, { Tu::Main }, i32,
         m![1], m![1], m![S], m![T2], m![P], CurrentBackend, TagFiltered>,
-    mut destination: DmTensorViewMut<'l, i32, m![1], m![1], m![S], m![T2, P]>,
+    destination: &mut DmTensor<i32, m![1], m![1], m![S], m![T2, P]>,
     sub: &mut TuContext<{ Tu::Sub }>,
 ) {
     destination.memset(0, sub);
-    stream.commit_trim::<m![P]>().commit_view(destination);
+    stream.commit_trim::<m![P]>().commit_view(destination.view_mut());
 }
 ```
 

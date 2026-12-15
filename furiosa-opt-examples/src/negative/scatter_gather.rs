@@ -38,7 +38,7 @@ pub fn invalid_gather_index_on_other_chips(
 ) -> DramTensor<bf16, m![SC], m![G, D]> {
     let values: DmTensor<bf16, m![SC], PaddedCluster, m![G / 2], m![G % 2, D]> = table
         .gather::<m![K], m![D]>()
-        .by_byte_offsets::<m![G]>(index)
+        .by_byte_offsets::<m![G]>(index.view())
         .to_dm(&mut device.tdma);
 
     values.to_dram(&mut device.tdma)

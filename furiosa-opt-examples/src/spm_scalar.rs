@@ -374,3 +374,100 @@ pub fn gather_window_lengths(
     let replicas = unsafe { replicated.reshape::<Chip, m![LengthClusters], m![LengthPes], m![C, P]>() };
     (source.to_dram(&mut device.tdma), replicas.to_dram(&mut device.tdma))
 }
+
+/// Branches on casts of a value read from each cluster, which differ by cluster.
+#[device(chip = 1)]
+pub fn scalar_cast_widths(device: &mut Device, input: &LocalLengths) -> LocalLengths {
+    let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
+    device.per_cluster(&mut values, |_, mut values| {
+        let seed = values.get(0u32);
+        // The seed's sign bit distinguishes sign extension from zero extension.
+        let sign_extended = seed as i64;
+        let zero_extended = seed as u32 as i64;
+        if sign_extended != zero_extended {
+            values.set(1u32, 1);
+        } else {
+            values.set(1u32, 0);
+        }
+        // A nonzero high word makes truncation observable.
+        let wide = seed as u32 as u64 * 4_294_967_296u64 + 7u64;
+        values.set(2u32, wide as u32 as i32);
+        if wide as u32 as u64 == wide {
+            values.set(3u32, 1);
+        } else {
+            values.set(3u32, 0);
+        }
+    });
+    values.to_dram(&mut device.tdma)
+}
+
+/// Uses a runtime loop end read from each cluster.
+#[device(chip = 1)]
+pub fn clustered_varying_loop(device: &mut Device, lengths: &LocalLengths) -> Clustered {
+    let lengths: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = lengths.to_spm(&mut device.tdma);
+    let mut values = SpmTensor::<i32, Chip, m![C], Pe0, m![P, E]>::zero();
+    device.per_cluster((&lengths, &mut values), |_, (lengths, mut values)| {
+        for p in 0..4u32 {
+            let n = lengths.get(p);
+            let scale = (n.clamp(3, 4) - 3) * 90 + 10;
+            for i in 0..n {
+                values.set(i + p as i32 * 16, n * scale + i);
+            }
+        }
+    });
+    values.to_dram(&mut device.tdma)
+}
+
+/// Matches per-cluster values at each supported integer width.
+#[device(chip = 1)]
+pub fn match_on_each_integer_width(device: &mut Device, lengths: &LocalLengths) -> LocalLengths {
+    let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = lengths.to_spm(&mut device.tdma);
+    device.per_cluster(&mut values, |_, mut values| {
+        let seed = values.get(0u32);
+        let narrow_signed = match seed {
+            1 => 11,
+            2 => 22,
+            _ => 33,
+        };
+        let narrow_unsigned = match seed as u32 {
+            1 => 11,
+            2 => 22,
+            _ => 33,
+        };
+        // The seed moves to the high word, so a match that compared only the low word, zero in
+        // every arm, would take the first arm.
+        let wide_signed = match seed as i64 * 0x1_0000_0000 {
+            0x1_0000_0000 => 44,
+            0x2_0000_0000 => 55,
+            _ => 66,
+        };
+        let wide_unsigned = match seed as u32 as u64 * 0x1_0000_0000 {
+            0x1_0000_0000 => 77,
+            0x2_0000_0000 => 88,
+            _ => 99,
+        };
+        values.set(0u32, narrow_signed);
+        values.set(1u32, narrow_unsigned);
+        values.set(2u32, wide_signed);
+        values.set(3u32, wide_unsigned);
+    });
+    values.to_dram(&mut device.tdma)
+}
+
+/// Clamps the difference of each scratchpad value and a host scalar into a new tensor.
+#[device(chip = 1)]
+pub fn mapped_subtract_into_new_spm(
+    device: &mut Device,
+    input: &LocalLengths,
+    offset: &DramScalar<i32>,
+) -> (LocalLengths, LocalLengths) {
+    let offset = offset.to_spm(&mut device.tdma);
+    let source: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
+    let mut result = SpmTensor::<i32, Chip, m![C], Pe0, m![P]>::zero();
+    device.per_cluster((&source, &mut result), |_, (source, mut result)| {
+        for i in 0..result.len() {
+            result.set(i, (source.get(i) - offset).clamp(0, 8));
+        }
+    });
+    (source.to_dram(&mut device.tdma), result.to_dram(&mut device.tdma))
+}

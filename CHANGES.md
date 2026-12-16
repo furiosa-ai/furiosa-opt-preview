@@ -58,6 +58,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `VectorBranchTensor` becomes `VectorTagTensor`, named after the Vector Engine's tag stage
   (`vector_intra_slice_tag`) that returns it.
 - `ExecutionId` becomes `TagBits`, the four-bit tag that `TagMode` sets and `TagGuard` reads.
+- `vector_intra_slice_tag()` and `VectorTagTensor::new()` take a `TagSource` (a `TagMode<D>` or a
+  `&VrfTensor<i4, ...>`) instead of `TagMode<D>`. An untyped `Default::default()` argument no
+  longer infers; write `TagMode::Zero`.
 - `.cast()` becomes `.vector_cast()`, a Vector Engine stage between `vector_init()` and
   `vector_final()`. For a cast-only pass, replace `.cast::<OutD, OutPacket>()` with
   `.vector_init().vector_cast::<OutD, OutPacket>().vector_final()`.
@@ -65,6 +68,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `PositionVectorCast`, respectively.
 - Generic VRF storage code uses `D: VrfScalar` instead of `D: VeScalar`; VRF operand code uses
   `D: VrfOperandScalar`. Vector Engine stream bounds remain `D: VeScalar`.
+- A Vector Engine VRF operand takes only a `VrfTensorView`, not a `&VrfTensor`. Replace `&vrf`
+  with `vrf.view()`, and `(&vrf, c)` with `(vrf.view(), c)`.
 - A commit skips the destination's `#{!}` slices and keeps their previous values; `commit()`
   leaves them unwritten.
 - `commit_view()` refuses a commit that would move a slice to another one, write a stream slice
@@ -92,6 +97,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `cluster_slice` and `cluster_swap` of `DmTensor` are removed: call them on `tensor.view()`.
   `to_dm`, `to_dram` and `to_spm` stay on `DmTensor`, `DramTensor` and `SpmTensor` as the one
   exception, no longer primitives but calls of the view's on `tensor.view()`.
+- `furiosa-opt-lower`'s `VrfOperandInput` becomes `VrfStreamInput`: it pairs a VRF tensor's
+  `Element` with the stream that reads or writes it.
 
 ### Added
 
@@ -176,6 +183,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   file mapping) without a copy so a `HostTensor` can own it directly; `owner` implements
   `AsRef<[u8]> + AsMut<[u8]> + Send + Sync + 'static`. Redundant `HostBuffer::from_vec` is removed
   in favor of `HostBuffer::from(Vec<u8>)`.
+- `vector_intra_slice_tag(&tag)` reads a stored tag from an `i4` VRF tensor. The tag's `Element`
+  mapping must equal the tagged stream's `Time` x `Packet` after normalization, including element
+  order; after `vector_inter_slice_reduce()`, that is the reduced stream. See
+  [Tag](docs/src/computing-tensors/vector-engine/intra-slice-chain.md#tag).
+- `vector_write_tag_to(&mut tag)` stores each element's tag in `tag`, an `i4` VRF tensor that a
+  later pipeline can read with `vector_intra_slice_tag(&tag)`. It moves the stream to the last
+  intra-slice stage `stage::TagWrite` (`VectorTagWriteTensor`); an inter-slice reduce, a filter, a
+  cast, or `vector_final()` may follow. The tags are written when the pipeline stores its output,
+  on the device and on the host alike, so a pipeline dropped before that writes nothing. A pipeline
+  that stashed cannot write tags; the call does not compile. See
+  [TagWrite](docs/src/computing-tensors/vector-engine/intra-slice-chain.md#tagwrite).
 
 ## [v0.10.0]
 

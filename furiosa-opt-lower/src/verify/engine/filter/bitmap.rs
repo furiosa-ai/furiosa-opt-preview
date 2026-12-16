@@ -58,7 +58,7 @@ impl FilterInput {
 
         // The output may spell the selected positions with the input axes, as `spelling` does.
         // TODO: Let the output forget a selected padding's kind as `#`, and declare the last packet's
-        // tail `#{0}`, which the device fills with zeros (Arena 329087).
+        // tail `#{0}`, which the device fills with zeros.
         if let Some(spelling) = spelling
             && from_packet == spelling.clone().normalize()
         {

@@ -4,12 +4,16 @@ use std::fmt::{self, Debug, Display, Formatter};
 use std::marker::PhantomData;
 
 use furiosa_mapping::{Ident, Index, M, Mapping, MappingExt};
+use furiosa_opt_lower::{VrfStreamInput, config_vrf_tag};
 use furiosa_opt_macro::primitive;
 use smart_default::SmartDefault;
 
+use crate::scalar::i4;
 use crate::tensor::Tensor;
+use crate::tensor::memory::VrfTensor;
 
 use super::scalar::VeScalar;
+use super::tensor::VeTensorShape;
 
 // The comparison and guard vocabulary is shared with the compiler IR, so it lives in
 // `furiosa-opt-common-ir` and is re-exported here as part of this module's surface. `BranchedOperand`
@@ -35,13 +39,89 @@ pub enum TagMode<D: VeScalar> {
     },
     /// Set each tag bit from a comparison.
     Comparison([Cmp<D>; 4]),
-    // Withheld: neither variant has a host implementation. Restore one together with its
-    // `apply_tag_mode` arm.
+    // Withheld: `ValidCount` has no host implementation. Restore it together with its arm in
+    // `TagMode`'s `apply`.
     //
     // /// Set the tag from the valid count generator.
     // ValidCount,
-    // /// Load tags from VRF.
-    // Vrf,
+}
+
+mod tag_source_sealed {
+    use super::{M, Tensor, VeScalar, VeTensorShape};
+
+    pub trait Sealed<D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M> {
+        /// Returns each element's four-bit tag.
+        #[track_caller]
+        fn apply(
+            self,
+            data: &Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+        ) -> Tensor<u8, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>;
+    }
+}
+
+/// Supplies the tag stage's four-bit tags: a `TagMode`, or a stored `i4` tag read through
+/// `&VrfTensor`, which must label the stream ([`config_vrf_tag`]) as a whole tensor. Sealed.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot supply the tag stage's tags",
+    label = "not a tag source",
+    note = "pass a `TagMode`, or a whole `&VrfTensor<i4, ..>` (not a view) on the stream's slices"
+)]
+pub trait TagSource<D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>:
+    tag_source_sealed::Sealed<D, Chip, Cluster, Slice, Time, Packet>
+{
+}
+
+impl<D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M> TagSource<D, Chip, Cluster, Slice, Time, Packet>
+    for TagMode<D>
+{
+}
+
+impl<D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
+    tag_source_sealed::Sealed<D, Chip, Cluster, Slice, Time, Packet> for TagMode<D>
+{
+    fn apply(
+        self,
+        data: &Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+    ) -> Tensor<u8, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
+        match self {
+            TagMode::Zero => Tensor::zero(),
+            TagMode::AxisToggle { axis } => Tensor::from_vec(axis_toggle_pattern(
+                &<VeTensorShape<Chip, Cluster, Slice, Time, Packet>>::to_value(),
+                &axis,
+            )),
+            TagMode::Comparison(cmps) => data.map(|x| {
+                let mut tag: u8 = 0;
+                for (bit_pos, cmp) in cmps.iter().enumerate() {
+                    let bit = if cmp.matches(x) { 0x1 } else { 0x0 };
+                    tag |= bit << bit_pos;
+                }
+                tag
+            }),
+        }
+    }
+}
+
+impl<D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, Element: M>
+    TagSource<D, Chip, Cluster, Slice, Time, Packet> for &VrfTensor<i4, Chip, Cluster, Slice, Element>
+{
+}
+
+impl<D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, Element: M>
+    tag_source_sealed::Sealed<D, Chip, Cluster, Slice, Time, Packet> for &VrfTensor<i4, Chip, Cluster, Slice, Element>
+{
+    fn apply(
+        self,
+        _data: &Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+    ) -> Tensor<u8, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
+        verify_vrf_tag::<Element, Time, Packet>();
+        // SAFETY: `verify_vrf_tag` has checked that `Element` equals `Time` x `Packet` after
+        // normalization, so the stored words are the stream's tags as they stand.
+        let tag = unsafe {
+            self.inner
+                .reshape::<VeTensorShape<Chip, Cluster, Slice, Time, Packet>>()
+        };
+        tag.map(from_stored_tag)
+    }
 }
 
 impl<D: VeScalar + Display> Display for TagMode<D> {
@@ -158,23 +238,37 @@ impl<'l, D: VeScalar, Mapping: M> VeOperandLayout<'l, D, Mapping> for TernaryBra
     }
 }
 
-/// Computes each element's tag from the tag mode.
-pub(crate) fn apply_tag_mode<D: VeScalar, Mapping: M>(
-    data: &Tensor<D, Mapping>,
-    tag_mode: &TagMode<D>,
-) -> Tensor<u8, Mapping> {
-    match tag_mode {
-        TagMode::Zero => Tensor::zero(),
-        TagMode::AxisToggle { axis } => Tensor::from_vec(axis_toggle_pattern(&Mapping::to_value(), axis)),
-        TagMode::Comparison(cmps) => data.map(|x| {
-            let mut tag: u8 = 0;
-            for (bit_pos, cmp) in cmps.iter().enumerate() {
-                let bit = if cmp.matches(x) { 0x1 } else { 0x0 };
-                tag |= bit << bit_pos;
-            }
-            tag
-        }),
+/// Checks that a VRF tag of `Element` labels each element of a `[Time, Packet]` stream, for a stored
+/// tag read and a tag write alike.
+#[track_caller]
+pub(super) fn verify_vrf_tag<Element: M, Time: M, Packet: M>() {
+    // Not `unwrap_or_else`: a closure does not inherit `#[track_caller]`.
+    if let Err(error) = config_vrf_tag(VrfStreamInput {
+        vrf_element: Element::to_value(),
+        stream_time: Time::to_value(),
+        stream_packet: Packet::to_value(),
+    }) {
+        panic!("{error}");
     }
+}
+
+/// One element's tag as [`TagBits`].
+///
+/// The tag stage writes four bits, so a wider value means whatever built the tags broke the four-bit
+/// contract, worth failing on rather than aliasing onto the low four bits.
+pub(super) fn tag_bits(raw: u8) -> TagBits {
+    TagBits::try_new(raw).unwrap_or_else(|| panic!("a tag is four bits, but an element's tag is {raw:#04x}"))
+}
+
+/// A stored tag holds a tag's raw four bits; `i4`'s sign is not part of the tag.
+fn from_stored_tag(stored: i4) -> u8 {
+    // The host `i4` sign-extends, so tags 8..=15 read back negative until the upper bits are masked.
+    (stored.to_i32() & 0x0f) as u8
+}
+
+/// The stored form of the tag `raw`. Panics if `raw` does not fit in four bits.
+pub(super) fn to_stored_tag(raw: u8) -> i4 {
+    i4::from_i32(i32::from(tag_bits(raw).raw()))
 }
 
 /// Host-side `AxisToggle` tag pattern: `(coord_along_axis % 2) << 3` per cell, padding cells → 0.
@@ -198,8 +292,12 @@ fn axis_toggle_pattern(mapping: &Mapping, axis: &Ident) -> Vec<u8> {
 mod tests {
     use furiosa_mapping::*;
 
-    use super::{BitReq, Cmp, CmpMatches, GroupId, TagBits, TagGuard, TagMode, apply_tag_mode, axis_toggle_pattern};
+    use super::tag_source_sealed::Sealed;
+    use super::{BitReq, Cmp, CmpMatches, GroupId, TagBits, TagGuard, TagMode, axis_toggle_pattern};
+    use crate::engine::vector::tensor::VeTensorShape;
+    use crate::scalar::i4;
     use crate::tensor::Tensor;
+    use crate::tensor::memory::VrfTensor;
 
     /// `axis_toggle_pattern` decodes each cell's coordinate along the toggle axis (its digit in the
     /// canonical offset) and emits `(coord % 2) << 3`. Hand-computed for `m![A, B]` (A=4 outer, B=2
@@ -224,9 +322,9 @@ mod tests {
     fn comparison_bits_land_in_cmp_order() {
         axes![A = 3];
         let cmps = [Cmp::Equal(0.0f32), Cmp::Greater(0.0), Cmp::Less(0.0), Cmp::True];
-        let data = Tensor::<f32, m![A]>::from_vec([0.0, 1.5, -2.5]);
+        let data = Tensor::<f32, VeTensorShape<m![1], m![1], m![1], m![1], m![A]>>::from_vec([0.0, 1.5, -2.5]);
 
-        let tags = apply_tag_mode(&data, &TagMode::Comparison(cmps));
+        let tags = TagMode::Comparison(cmps).apply(&data);
 
         // bit3 is `True` throughout, so every tag has it set.
         assert_eq!(
@@ -244,14 +342,14 @@ mod tests {
     /// `bit i -> guard bit i`.
     ///
     /// Both halves are hand-computed, so reversing the bit order breaks this test even though
-    /// `TagGuard::matches` and `apply_tag_mode` would still agree with each other.
+    /// `TagGuard::matches` and the tag mode's `apply` would still agree with each other.
     #[test]
     fn a_guard_selects_the_cells_its_comparison_matched() {
         axes![A = 4];
         // Bit 0 is `Equal`, bit 1 `Greater`, bit 2 `Less` -- the tag mode `ve_elementwise_branched` uses.
         let cmps = [Cmp::Equal(0.0f32), Cmp::Greater(0.0), Cmp::Less(0.0), Cmp::True];
-        let data = Tensor::<f32, m![A]>::from_vec([0.0, 1.5, -2.5, -0.0]);
-        let tags = apply_tag_mode(&data, &TagMode::Comparison(cmps)).into_vec();
+        let data = Tensor::<f32, VeTensorShape<m![1], m![1], m![1], m![1], m![A]>>::from_vec([0.0, 1.5, -2.5, -0.0]);
+        let tags = TagMode::Comparison(cmps).apply(&data).into_vec();
 
         let selects = |guard: TagGuard| {
             tags.iter()
@@ -294,5 +392,35 @@ mod tests {
         assert!(Cmp::GreaterAbs(1.0f32).matches(-2.0));
         assert!(Cmp::LessAbs(-2i32).matches(-1));
         assert!(Cmp::GreaterAbs(i32::MAX).matches(i32::MIN));
+    }
+
+    /// Reads `stored` as the tag of a `Time` x `Packet` stream and returns the tag per element.
+    fn read_vrf_tag<Element: M, Time: M, Packet: M>(stored: impl IntoIterator<Item = i32>) -> Vec<u8> {
+        let tag = VrfTensor::<i4, m![1], m![1], m![1], Element>::from_inner(Tensor::from_vec(
+            stored.into_iter().map(i4::from_i32),
+        ));
+        let data = Tensor::<i32, VeTensorShape<m![1], m![1], m![1], Time, Packet>>::zero();
+        Sealed::<i32, m![1], m![1], m![1], Time, Packet>::apply(&tag, &data).into_vec()
+    }
+
+    /// A VRF tag supplies each element's raw four bits, so tags 8 through 15 round-trip through `i4`.
+    #[test]
+    fn a_vrf_tag_supplies_raw_four_bit_tags() {
+        axes![T = 2, P = 8];
+        let stored = 0..16;
+        assert_eq!(
+            read_vrf_tag::<m![T, P], m![T], m![P]>(stored),
+            (0..16).collect::<Vec<u8>>()
+        );
+    }
+
+    /// A padded packet reads a tag padded the same way.
+    #[test]
+    fn a_vrf_tag_follows_a_padded_packet() {
+        axes![B = 2, A = 6];
+        let stored = [1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0];
+        let tags = read_vrf_tag::<m![B, A # 8], m![B], m![A # 8]>(stored);
+        assert_eq!(tags[..6], [1, 2, 3, 4, 5, 6]);
+        assert_eq!(tags[8..14], [7, 8, 9, 10, 11, 12]);
     }
 }

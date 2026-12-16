@@ -23,7 +23,7 @@ use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
 use crate::tensor::memory::{TrfTensor, VrfTensor, VrfTensorViewMut};
-use crate::tensor::tu::{FixedPackets, Position, TuTensor};
+use crate::tensor::tu::{FixedPackets, PendingTagWrite, Position, TuTensor};
 
 /// After the switch engine's collect engine (32-byte packet normalized).
 #[derive(Debug)]
@@ -53,6 +53,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             inner,
             time_extent: FixedPackets,
             _position: PhantomData,
+            tag_write: PendingTagWrite::none(),
         }
     }
 }
@@ -137,7 +138,9 @@ impl<'l, P: CanApplyToVrf, D: VrfScalar, Chip: M, Cluster: M, Slice: M, Time: M,
             vrf_element: Element::to_value(),
             element_bits: D::BITS,
         });
-        VrfTensor::from_inner(self.inner.transpose(false))
+        let stored = VrfTensor::from_inner(self.inner.transpose(false));
+        self.tag_write.apply();
+        stored
     }
 
     /// Stores into an existing vector register-file tensor through its whole mutable view.
@@ -150,6 +153,7 @@ impl<'l, P: CanApplyToVrf, D: VrfScalar, Chip: M, Cluster: M, Slice: M, Time: M,
             element_bits: D::BITS,
         });
         dst.inner.transpose(self.inner.view(), false);
+        self.tag_write.apply();
     }
 }
 
@@ -171,7 +175,9 @@ impl<'l, P: CanApplyToVrf, D: VrfScalar, Chip: M, Cluster: M, Slice: M, Time: M,
             vrf_element: Element::to_value(),
             element_bits: D::BITS,
         });
-        VrfTensor::from_inner(self.inner.transpose(false))
+        let stored = VrfTensor::from_inner(self.inner.transpose(false));
+        self.tag_write.apply();
+        stored
     }
 
     /// Stores into a whole mutable VRF view, occupying the sub context for the write.
@@ -188,6 +194,7 @@ impl<'l, P: CanApplyToVrf, D: VrfScalar, Chip: M, Cluster: M, Slice: M, Time: M,
             element_bits: D::BITS,
         });
         dst.inner.transpose(self.inner.view(), false);
+        self.tag_write.apply();
     }
 }
 // ANCHOR_END: collect_to_vrf

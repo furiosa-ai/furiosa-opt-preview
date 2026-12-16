@@ -15,7 +15,7 @@ use crate::engine::vector::tensor::{VeTensorShape, VectorFinalTensor};
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
-use crate::tensor::tu::{FixedPackets, Position, TimeExtent, TuTensor};
+use crate::tensor::tu::{FixedPackets, PendingTagWrite, Position, TimeExtent, TuTensor};
 
 /// Supported narrowing conversions in the Vector Engine's cast stage.
 #[diagnostic::on_unimplemented(
@@ -72,7 +72,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
     /// Finalizes the Vector Engine output.
     #[primitive(VectorTensor::vector_final)]
     pub fn vector_final(self) -> VectorFinalTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, B, E> {
-        VectorFinalTensor::new_with_time_extent(self.device, self.inner, self.time_extent)
+        VectorFinalTensor::new_with_time_extent(self.device, self.inner, self.time_extent, self.tag_write)
     }
 }
 
@@ -85,8 +85,12 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
         constraints::assert_packet_one_flit::<D, Packet>();
     }
 
-    #[doc(hidden)]
-    pub fn new(device: &'l mut TuContext<{ T }>, inner: Tensor<D, Self::Mapping, B>, time_extent: E) -> Self {
+    pub(crate) fn new(
+        device: &'l mut TuContext<{ T }>,
+        inner: Tensor<D, Self::Mapping, B>,
+        time_extent: E,
+        tag_write: PendingTagWrite<'l>,
+    ) -> Self {
         Self::check_constraints();
 
         Self {
@@ -94,6 +98,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             inner,
             time_extent,
             _position: PhantomData,
+            tag_write,
         }
     }
 }
@@ -115,9 +120,10 @@ pub(crate) fn cast_stream<
     device: &'l mut TuContext<{ T }>,
     input: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>, B>,
     time_extent: E,
+    tag_write: PendingTagWrite<'l>,
 ) -> VectorCastTensor<'l, T, OutD, Chip, Cluster, Slice, Time, OutPacket, B, E> {
     verify_cast::<D, OutD, Packet, OutPacket>();
-    VectorCastTensor::new(device, input.map(Cast::cast).transpose(false), time_extent)
+    VectorCastTensor::new(device, input.map(Cast::cast).transpose(false), time_extent, tag_write)
 }
 
 /// Validates the VE cast packet layouts.

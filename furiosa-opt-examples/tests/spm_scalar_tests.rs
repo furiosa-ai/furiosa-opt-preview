@@ -282,3 +282,75 @@ async fn gather_window_lengths_clamp_and_replicate() -> eyre::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_match_picks_the_same_arm_at_every_width() -> eyre::Result<()> {
+    let mut device = Device::new(match_on_each_integer_width.topology())?;
+    let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([1, 0, 0, 0, 5, 0, 0, 0])
+        .to_dram(&mut device.pdma)
+        .await?;
+    let output = launch(match_on_each_integer_width, (&mut device, &input)).await?;
+    assert_eq!(
+        output.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(),
+        [11, 11, 44, 77, 33, 33, 66, 99]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn clustered_varying_loop_matches_host() -> eyre::Result<()> {
+    let mut device = Device::new(clustered_varying_loop.topology())?;
+    let lengths = [0i32, 2, 5, 16, 1, 3, 7, 9];
+    let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec(lengths)
+        .to_dram(&mut device.pdma)
+        .await?;
+    let output = launch(clustered_varying_loop, (&mut device, &input)).await?;
+    let expected = lengths
+        .iter()
+        .flat_map(|&n| {
+            (0..16).map(move |i| {
+                if i < n {
+                    if n > 3 { n * 100 + i } else { n * 10 + i }
+                } else {
+                    0
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        output.to_host::<m![C, P, E]>(&mut device.pdma).await?.into_vec(),
+        expected
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scalar_cast_widths_match_host() -> eyre::Result<()> {
+    let mut device = Device::new(scalar_cast_widths.topology())?;
+    let seeds: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([-1, 0, 0, 0, 6, 0, 0, 0])
+        .to_dram(&mut device.pdma)
+        .await?;
+    let output = launch(scalar_cast_widths, (&mut device, &seeds)).await?;
+    assert_eq!(
+        output.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(),
+        [-1, 1, 7, 0, 6, 0, 7, 0]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mapped_scalar_values_and_new_outputs_match_host() -> eyre::Result<()> {
+    let mut device = Device::new(mapped_subtract_into_new_spm.topology())?;
+    let data = [2, 91, 0, 7, 8, 92, 5, 13];
+    let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec(data)
+        .to_dram(&mut device.pdma)
+        .await?;
+    let offset = DramScalar::from_host(3i32, &mut device.pdma).await?;
+    let (source, output) = launch(mapped_subtract_into_new_spm, (&mut device, &input, &offset)).await?;
+    assert_eq!(source.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(), data);
+    assert_eq!(
+        output.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(),
+        [0, 8, 0, 4, 5, 8, 2, 8]
+    );
+    Ok(())
+}

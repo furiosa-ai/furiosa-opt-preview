@@ -34,7 +34,7 @@ pub fn elementwise_mul_kernel(
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
         // Each slice multiplies its 8 lhs elements by the matching 8 rhs elements in VRF
-        .vector_fxp(FxpBinaryOp::MulInt, &rhs_vrf)
+        .vector_fxp(FxpBinaryOp::MulInt, rhs_vrf.view())
         .vector_final()
         .commit_trim::<m![A % 8]>()
         .commit::<m![A % 8]>();

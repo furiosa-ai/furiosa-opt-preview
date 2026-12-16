@@ -73,6 +73,7 @@ impl<
                 .reshape::<m![{ Chip }, { Cluster }, { DstSlice }, { Time }, { Packet }]>()
         };
         dst.inner.transpose(in_place.view(), false);
+        self.tag_write.apply();
     }
 }
 // ANCHOR_END: commit_impl
@@ -137,6 +138,7 @@ impl<
         let stream: Tensor<D, m![{ Chip }, { Cluster }, { DstSlice }, { Time }, { Packet }], B> =
             Tensor::from_vec(stream);
         dst.inner.transpose(stream.view(), false);
+        self.tag_write.apply();
     }
 }
 

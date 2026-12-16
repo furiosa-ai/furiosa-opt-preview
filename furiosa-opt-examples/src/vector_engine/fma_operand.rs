@@ -114,7 +114,7 @@ pub fn ve_fma_operand_reg0_and_rf(
     let result: DmTensor<f32, Chip, Cluster, m![FP], m![FA, FT]> = tagged!(device, input_dm)
         .vector_fp_ternary(
             FpTernaryOp::FmaF,
-            Branched::imm(zero(), (0.0f32, 7.0f32)).rf(positive(), (&scale_vrf, 7.0f32)),
+            Branched::imm(zero(), (0.0f32, 7.0f32)).rf(positive(), (scale_vrf.view(), 7.0f32)),
         )
         .vector_widen_concat::<m![FA], m![FT]>()
         .vector_final()
@@ -179,7 +179,10 @@ pub fn ve_fma_operand_rf(
     let scale_vrf = scale_to_vrf(device, scale);
 
     let result: DmTensor<f32, Chip, Cluster, m![FP], m![FA, FT]> = tagged!(device, input_dm)
-        .vector_fp_ternary(FpTernaryOp::FmaF, Branched::rf(positive(), (&scale_vrf, 1000.0f32)))
+        .vector_fp_ternary(
+            FpTernaryOp::FmaF,
+            Branched::rf(positive(), (scale_vrf.view(), 1000.0f32)),
+        )
         .vector_widen_concat::<m![FA], m![FT]>()
         .vector_final()
         .commit_trim::<m![FT]>()
@@ -204,7 +207,7 @@ pub fn ve_fma_operand_two_regs_and_rf(
             FpTernaryOp::FmaF,
             Branched::imm(zero(), (0.0f32, 7.0f32))
                 .imm(negative(), (-3.0f32, 100.0f32))
-                .rf(positive(), (&scale_vrf, 1000.0f32)),
+                .rf(positive(), (scale_vrf.view(), 1000.0f32)),
         )
         .vector_widen_concat::<m![FA], m![FT]>()
         .vector_final()
@@ -230,7 +233,7 @@ pub fn ve_fma_operand_three_regs_and_rf(
             Branched::imm(zero(), (0.0f32, 7.0f32))
                 .imm(negative(), (-3.0f32, 100.0f32))
                 .imm(big(), (5.0f32, 50.0f32))
-                .rf(positive(), (&scale_vrf, 7.0f32)),
+                .rf(positive(), (scale_vrf.view(), 7.0f32)),
         )
         .vector_widen_concat::<m![FA], m![FT]>()
         .vector_final()
@@ -254,7 +257,7 @@ pub fn ve_fma_operand_reg0_over_rf(
     let result: DmTensor<f32, Chip, Cluster, m![FP], m![FA, FT]> = tagged!(device, input_dm)
         .vector_fp_ternary(
             FpTernaryOp::FmaF,
-            Branched::imm(positive(), (2.0f32, 10.0f32)).rf(positive(), (&scale_vrf, 10.0f32)),
+            Branched::imm(positive(), (2.0f32, 10.0f32)).rf(positive(), (scale_vrf.view(), 10.0f32)),
         )
         .vector_widen_concat::<m![FA], m![FT]>()
         .vector_final()

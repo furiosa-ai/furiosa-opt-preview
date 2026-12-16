@@ -109,7 +109,7 @@ pub fn stotrf_table_lookup_gemm(
             .vector_init()
             .vector_intra_slice_tag(TagMode::Zero)
             .vector_narrow_split::<m![Out / 4 % 2], m![Out % 4]>()
-            .vector_fp_binary(FpBinaryOp::MulF(FpMulAlu::Mul0), &scale_vrf)
+            .vector_fp_binary(FpBinaryOp::MulF(FpMulAlu::Mul0), scale_vrf.view())
             .vector_widen_concat::<m![1], m![Out % 8]>()
             .vector_cast::<bf16, m![Out % 8 # 16]>()
             .vector_final()

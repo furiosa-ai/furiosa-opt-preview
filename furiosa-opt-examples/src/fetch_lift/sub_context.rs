@@ -180,7 +180,7 @@ pub fn fetch_sub_slice_lift_to_vrf(
         .collect::<m![1], m![Word]>()
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
-        .vector_fxp(FxpBinaryOp::AddFxp, &operand)
+        .vector_fxp(FxpBinaryOp::AddFxp, operand.view())
         .vector_final()
         .commit_trim::<m![Word]>()
         .commit();
@@ -215,7 +215,7 @@ pub fn fetch_sub_slice_lift_bare_to_vrf(
         .collect::<m![1], m![Word]>()
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
-        .vector_fxp(FxpBinaryOp::AddFxp, &operand)
+        .vector_fxp(FxpBinaryOp::AddFxp, operand.view())
         .vector_final()
         .commit_trim::<m![Word]>()
         .commit();

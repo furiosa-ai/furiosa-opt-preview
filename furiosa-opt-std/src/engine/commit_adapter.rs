@@ -27,7 +27,7 @@ use crate::engine::{CanApplyCommitCast, CanApplyCommitTrim, CanApplyCommitValidC
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
-use crate::tensor::tu::{FixedPackets, Position, TimeExtent, TuTensor};
+use crate::tensor::tu::{FixedPackets, PendingTagWrite, Position, TimeExtent, TuTensor};
 
 /// After the Commit Adapter's trimming stage.
 #[derive(Debug)]
@@ -59,7 +59,12 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
     }
 
     #[doc(hidden)]
-    pub(crate) fn new(device: &'l mut TuContext<{ T }>, inner: Tensor<D, Self::Mapping, B>, time_extent: E) -> Self {
+    pub(crate) fn new(
+        device: &'l mut TuContext<{ T }>,
+        inner: Tensor<D, Self::Mapping, B>,
+        time_extent: E,
+        tag_write: PendingTagWrite<'l>,
+    ) -> Self {
         Self::check_constraints();
 
         Self {
@@ -67,6 +72,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             inner,
             time_extent,
             _position: PhantomData,
+            tag_write,
         }
     }
 }
@@ -100,7 +106,12 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
     }
 
     #[doc(hidden)]
-    pub(crate) fn new(device: &'l mut TuContext<{ T }>, inner: Tensor<D, Self::Mapping, B>, time_extent: E) -> Self {
+    pub(crate) fn new(
+        device: &'l mut TuContext<{ T }>,
+        inner: Tensor<D, Self::Mapping, B>,
+        time_extent: E,
+        tag_write: PendingTagWrite<'l>,
+    ) -> Self {
         Self::check_constraints();
 
         Self {
@@ -108,6 +119,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             inner,
             time_extent,
             _position: PhantomData,
+            tag_write,
         }
     }
 }
@@ -131,7 +143,11 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
     }
 
     #[doc(hidden)]
-    pub(crate) fn new(device: &'l mut TuContext<{ T }>, inner: Tensor<D, Self::Mapping, B>) -> Self {
+    pub(crate) fn new(
+        device: &'l mut TuContext<{ T }>,
+        inner: Tensor<D, Self::Mapping, B>,
+        tag_write: PendingTagWrite<'l>,
+    ) -> Self {
         Self::check_constraints();
 
         Self {
@@ -139,6 +155,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             inner,
             time_extent: FixedPackets,
             _position: PhantomData,
+            tag_write,
         }
     }
 }
@@ -173,7 +190,12 @@ impl<
             element_bits: D::BITS,
         });
         // `transpose(false)` is type-system filler; real trim lowering lands with the backend wiring.
-        CommitTrimTensor::new(self.device, self.inner.transpose(false), self.time_extent)
+        CommitTrimTensor::new(
+            self.device,
+            self.inner.transpose(false),
+            self.time_extent,
+            self.tag_write,
+        )
     }
 }
 // ANCHOR_END: commit_trim_impl
@@ -201,7 +223,7 @@ impl<
         D: CommitCast<OutD>,
     {
         verify_commit_cast::<Packet>();
-        CommitCastTensor::new(self.device, self.inner.map(D::cast), self.time_extent)
+        CommitCastTensor::new(self.device, self.inner.map(D::cast), self.time_extent, self.tag_write)
     }
 
     /// The same cast with a ReLU fused in, clamping negative values to zero.
@@ -218,7 +240,12 @@ impl<
         D: CommitCast<OutD>,
     {
         verify_commit_cast::<Packet>();
-        CommitCastTensor::new(self.device, self.inner.map(D::cast_relu), self.time_extent)
+        CommitCastTensor::new(
+            self.device,
+            self.inner.map(D::cast_relu),
+            self.time_extent,
+            self.tag_write,
+        )
     }
 }
 // ANCHOR_END: commit_cast_impl
@@ -238,7 +265,7 @@ impl<'l, P: CanApplyCommitValidCountPack, D: Scalar, Chip: M, Cluster: M, Slice:
         _valid_count: usize,
     ) -> CommitValidCountPackTensor<'l, { Tu::Sub }, D, Chip, Cluster, Slice, Time, Packet, B> {
         verify_commit_valid_count_pack::<D, Time, Packet>();
-        CommitValidCountPackTensor::new(self.device, self.inner.transpose(false))
+        CommitValidCountPackTensor::new(self.device, self.inner.transpose(false), self.tag_write)
     }
 }
 // ANCHOR_END: commit_valid_count_pack_impl

@@ -210,6 +210,8 @@ The 4 Packet elements per flit pick one of two paths:
 - `OutPacket = Packet`: elements pass through unreduced. 4 outputs per cycle, each accumulated independently over `Time`.
 - `OutPacket = m![1 # 4]`: elements collapse to a single value via a 2-level tree `op(op(a, b), op(c, d))`. 1 output per cycle plus 3 padding positions.
 
+A tag-guarded op after the reduction reads, in each output lane, that lane's own tag from the last flit the output reduces; under `OutPacket = m![1 # 4]`, that is lane 0's tag.
+
 <a id="padding-strategy"></a>
 
 When a reduce axis is padded to fit hardware dimensions, the padded positions contain arbitrary data that the reduction must exclude.

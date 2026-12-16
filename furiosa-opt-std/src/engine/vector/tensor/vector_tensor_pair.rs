@@ -976,7 +976,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Logic>, Chip: M, Cluster: M, Sli
         self.group0.ve_state.merge(self.group1.ve_state);
         self.group0.ve_state.use_alu(op.alu());
         let result = self.group0.inner.zip_with(&self.group1.inner, op.binary_op_fn(None));
-        VectorLogicTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorLogicTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Binary logic operation merging Group 0 and Group 1 with explicit mode. Requires `Way8` mode.
@@ -1005,7 +1005,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Logic>, Chip: M, Cluster: M, Sli
             .group0
             .inner
             .zip_with(&self.group1.inner, op.binary_op_fn(Some(mode)));
-        VectorLogicTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorLogicTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 
@@ -1035,7 +1035,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Logic>, Chip: M, Cluster: M, Sli
         self.group0.ve_state.merge(self.group1.ve_state);
         self.group0.ve_state.use_alu(op.alu());
         let result = self.group0.inner.zip_with(&self.group1.inner, op.binary_op_fn(None));
-        VectorLogicTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorLogicTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Binary logic operation merging Group 0 and Group 1 with explicit mode. Requires `Way8` mode.
@@ -1064,7 +1064,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Logic>, Chip: M, Cluster: M, Sli
             .group0
             .inner
             .zip_with(&self.group1.inner, op.binary_op_fn(Some(mode)));
-        VectorLogicTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorLogicTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 
@@ -1094,7 +1094,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Fxp>, Chip: M, Cluster: M, Slice
         self.group0.ve_state.merge(self.group1.ve_state);
         self.group0.ve_state.use_alu(op.alu());
         let result = self.group0.inner.zip_with(&self.group1.inner, op.binary_op_fn(None));
-        VectorFxpTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorFxpTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Binary fxp operation merging Group 0 and Group 1 with explicit mode. Requires `Way8` mode.
@@ -1123,7 +1123,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Fxp>, Chip: M, Cluster: M, Slice
             .group0
             .inner
             .zip_with(&self.group1.inner, op.binary_op_fn(Some(mode)));
-        VectorFxpTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorFxpTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 
@@ -1153,7 +1153,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Fp>, Chip: M, Cluster: M, Slice:
         self.group0.ve_state.merge(self.group1.ve_state);
         self.group0.ve_state.use_alu(op.alu());
         let result = self.group0.inner.zip_with(&self.group1.inner, op.binary_op_fn(None));
-        VectorFpTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorFpTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Binary fp operation merging Group 0 and Group 1 with explicit mode.
@@ -1182,7 +1182,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Fp>, Chip: M, Cluster: M, Slice:
             .group0
             .inner
             .zip_with(&self.group1.inner, op.binary_op_fn(Some(mode)));
-        VectorFpTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorFpTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 
@@ -1214,7 +1214,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::FpDiv>, Chip: M, Cluster: M, Sli
             .group0
             .inner
             .zip_with(&self.group1.inner, FpDivBinaryOp::DivF.binary_op_fn(None));
-        VectorFpDivTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorFpDivTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Floating-point division merging Group 0 and Group 1 with explicit mode.
@@ -1242,7 +1242,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::FpDiv>, Chip: M, Cluster: M, Sli
             .group0
             .inner
             .zip_with(&self.group1.inner, FpDivBinaryOp::DivF.binary_op_fn(Some(mode)));
-        VectorFpDivTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorFpDivTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 
@@ -1272,7 +1272,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Clip>, Chip: M, Cluster: M, Slic
         self.group0.ve_state.merge(self.group1.ve_state);
         self.group0.ve_state.use_alu(op.alu());
         let result = self.group0.inner.zip_with(&self.group1.inner, op.binary_op_fn(None));
-        VectorClipTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorClipTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Binary clip operation merging Group 0 and Group 1 with explicit mode. Requires `Way8` mode.
@@ -1301,7 +1301,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Clip>, Chip: M, Cluster: M, Slic
             .group0
             .inner
             .zip_with(&self.group1.inner, op.binary_op_fn(Some(mode)));
-        VectorClipTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorClipTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 
@@ -1331,7 +1331,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Clip>, Chip: M, Cluster: M, Slic
         self.group0.ve_state.merge(self.group1.ve_state);
         self.group0.ve_state.use_alu(op.alu());
         let result = self.group0.inner.zip_with(&self.group1.inner, op.binary_op_fn(None));
-        VectorClipTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorClipTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 
     /// Binary clip operation merging Group 0 and Group 1 with explicit mode. Requires `Way8` mode.
@@ -1360,7 +1360,7 @@ impl<'l, const T: Tu, S: CanTransitionTo<stage::Clip>, Chip: M, Cluster: M, Slic
             .group0
             .inner
             .zip_with(&self.group1.inner, op.binary_op_fn(Some(mode)));
-        VectorClipTensor::from_parts(self.device, result, self.group1.tag, self.group0.ve_state)
+        VectorClipTensor::from_zip(self.device, result, self.group1.tag, self.group0.ve_state)
     }
 }
 

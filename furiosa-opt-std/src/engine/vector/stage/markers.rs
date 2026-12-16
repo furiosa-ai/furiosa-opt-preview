@@ -13,7 +13,7 @@
 //!   implement `Commitable`, preventing accidental commits of intermediate group states.
 //!
 //! # Pipeline order
-//! Tag → Logic → Fxp → FxpToFp → Narrow → Fp → IntraSliceReduce → FpDiv → Widen → FpToFxp → Clip → Filter → Cast
+//! Tag → Logic → Fxp → FxpToFp → Narrow → Fp → IntraSliceReduce → FpDiv → Widen → FpToFxp → Clip → TagWrite → Filter → Cast
 
 use std::marker::ConstParamTy;
 
@@ -135,7 +135,7 @@ pub trait Stage {
     type OutputWay: Way;
 }
 
-/// Trait for intra-slice chain (intra-slice) stages: Tag through Clip.
+/// Trait for intra-slice chain (intra-slice) stages: Tag through TagWrite.
 pub trait IntraSliceStage: Stage {}
 
 /// Trait for inter-slice reducer (inter-slice) stages.
@@ -269,6 +269,15 @@ impl Stage for Clip {
 impl IntraSliceStage for Clip {}
 impl Stashable for Clip {}
 
+/// Tag write stage (writes each element's tag to the VRF as the intra-slice chain ends).
+#[derive(Debug, Clone, Copy)]
+pub struct TagWrite;
+impl Stage for TagWrite {
+    type InputWay = Way8;
+    type OutputWay = Way8;
+}
+impl IntraSliceStage for TagWrite {}
+
 /// Inter-slice reduce stage — after inter-slice reduce operation.
 #[derive(Debug, Clone, Copy)]
 pub struct InterSliceReduce;
@@ -363,15 +372,26 @@ impl CanTransitionTo<Clip> for Widen {}
 impl CanTransitionTo<Clip> for FpToFxp {}
 impl CanTransitionTo<Clip> for Clip {} // stay in Clip
 
+// TagWrite transitions
+impl CanTransitionTo<TagWrite> for Tag {}
+impl CanTransitionTo<TagWrite> for Logic {}
+impl CanTransitionTo<TagWrite> for Fxp {}
+impl CanTransitionTo<TagWrite> for FxpToFp {}
+impl CanTransitionTo<TagWrite> for Widen {}
+impl CanTransitionTo<TagWrite> for FpToFxp {}
+impl CanTransitionTo<TagWrite> for Clip {}
+
 // InterSliceReduce transitions (from the intra-slice chain)
 // Tag is intentionally excluded: callers should use VectorInitTensor::vector_inter_slice_reduce
-// directly instead of branching first and then immediately transitioning.
+// directly instead of tagging first and then immediately transitioning. TagWrite is included: its
+// tags reach the VRF before the inter-slice reducer clears them.
 impl CanTransitionTo<InterSliceReduce> for Logic {}
 impl CanTransitionTo<InterSliceReduce> for Fxp {}
 impl CanTransitionTo<InterSliceReduce> for FxpToFp {}
 impl CanTransitionTo<InterSliceReduce> for Widen {}
 impl CanTransitionTo<InterSliceReduce> for FpToFxp {}
 impl CanTransitionTo<InterSliceReduce> for Clip {}
+impl CanTransitionTo<InterSliceReduce> for TagWrite {}
 
 // Filter transitions (after either computation block)
 impl CanTransitionTo<Filter> for Tag {}
@@ -381,6 +401,7 @@ impl CanTransitionTo<Filter> for FxpToFp {}
 impl CanTransitionTo<Filter> for Widen {}
 impl CanTransitionTo<Filter> for FpToFxp {}
 impl CanTransitionTo<Filter> for Clip {}
+impl CanTransitionTo<Filter> for TagWrite {}
 impl CanTransitionTo<Filter> for InterSliceReduce {}
 
 /// Stages whose stream still carries the tags `vector_intra_slice_tag` set, which a tag filter
@@ -393,6 +414,7 @@ impl CarriesTag for FxpToFp {}
 impl CarriesTag for Widen {}
 impl CarriesTag for FpToFxp {}
 impl CarriesTag for Clip {}
+impl CarriesTag for TagWrite {}
 
 // Cast transitions (after either computation block; a filter's output casts on its own position)
 impl CanTransitionTo<Cast> for Tag {}
@@ -402,4 +424,5 @@ impl CanTransitionTo<Cast> for FxpToFp {}
 impl CanTransitionTo<Cast> for Widen {}
 impl CanTransitionTo<Cast> for FpToFxp {}
 impl CanTransitionTo<Cast> for Clip {}
+impl CanTransitionTo<Cast> for TagWrite {}
 impl CanTransitionTo<Cast> for InterSliceReduce {}

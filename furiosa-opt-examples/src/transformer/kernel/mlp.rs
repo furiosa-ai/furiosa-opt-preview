@@ -105,7 +105,7 @@ pub(crate) fn forward(
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
         .vector_narrow_split::<m![L / 4 % 6], m![L % 4]>()
-        .vector_fp_binary(FpBinaryOp::MulF(FpMulAlu::Mul1), &silu_vrf)
+        .vector_fp_binary(FpBinaryOp::MulF(FpMulAlu::Mul1), silu_vrf.view())
         .vector_widen_concat::<m![L / 8 % 3], m![L % 8]>()
         .vector_cast::<bf16, m![L % 8 # 16]>()
         .vector_final()

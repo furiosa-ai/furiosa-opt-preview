@@ -131,7 +131,7 @@ The two positions are different data paths, not two spellings of one.
 Off the `collect`, the Fetch Network hands the flits to the register file and no engine runs in between.
 Off a `vector_final`, the pass ends at the Vector Engine's own write port, so the value that lands in the register is the one the pass computed: `Element2` flattens the *post-pass* `Time` / `Packet`, which a reduce or a widen may have reshaped along the way.
 
-That is the only way a computed value reaches the VRF, since the [DM-direct](#from-data-memory) store and the collect-position store both read Data Memory.
+Apart from a Vector Engine tag write (`vector_write_tag_to`), that is the only way a computed value reaches the VRF, since the [DM-direct](#from-data-memory) store and the collect-position store both read Data Memory.
 
 #### Which context a store occupies
 
@@ -214,6 +214,7 @@ A `VrfTensor` is a tensor stored in the VRF:
 ```
 
 `VrfScalar` permits `f32`, `i32`, and `i4` storage; Vector Engine operand reads require `i32` or `f32`.
+An `i4` tensor, read through `&tensor`, can instead supply the [tag stage](./vector-engine/intra-slice-chain.md#tag)'s tags.
 
 `Chip` / `Cluster` / `Slice` pass through from the source.
 `Element` holds the per-(slice) layout.

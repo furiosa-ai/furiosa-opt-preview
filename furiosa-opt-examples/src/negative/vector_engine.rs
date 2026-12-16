@@ -1,6 +1,7 @@
 //! Rejection fixtures for the vector engine: an ALU the chain asks for twice, an interleaved group
-//! that outgrows the VE register-file cache, a VRF operand the indexer cannot address, incompatible
-//! partitions, and overwriting a borrowed VRF. The legal operand shapes are
+//! that outgrows the VE register-file cache, a VRF operand the indexer cannot address, a stored tag
+//! whose element order differs from its stream's, incompatible partitions, overwriting a borrowed
+//! VRF, and a tag write after a stash. The legal operand shapes are
 //! [`vrf_operand`](crate::vrf_operand).
 //!
 //! The partition fixtures are doctests rather than kernels, for the reason
@@ -26,7 +27,7 @@
 //!         .collect::<m![B / 8], m![B % 8]>()
 //!         .vector_init()
 //!         .vector_intra_slice_tag(TagMode::Zero)
-//!         .vector_fxp(FxpBinaryOp::AddFxp, &operand)
+//!         .vector_fxp(FxpBinaryOp::AddFxp, operand.view())
 //!         .vector_final()
 //!         .commit_trim::<m![B % 8]>()
 //!         .commit()
@@ -54,7 +55,7 @@
 //!         .collect::<m![B / 8], m![B % 8]>()
 //!         .vector_init()
 //!         .vector_intra_slice_tag(TagMode::Zero)
-//!         .vector_fxp(FxpBinaryOp::AddFxp, &operand)
+//!         .vector_fxp(FxpBinaryOp::AddFxp, operand.view())
 //!         .vector_final()
 //!         .commit_trim::<m![B % 8]>()
 //!         .commit()
@@ -116,6 +117,45 @@
 //!         .to_vrf_view(stored.view_mut()); // The pipeline still borrows `stored`.
 //!
 //!     pipeline.vector_final().commit_trim::<m![E]>().commit()
+//! }
+//! ```
+//!
+//! A stored tag stays borrowed the same way, so a pipeline cannot also write the tag it reads.
+//!
+//! ```compile_fail,E0502
+//! # #![feature(adt_const_params)]
+//! use furiosa_opt_std::prelude::*;
+//! # axes![S = 64, T = 2, E = 8];
+//! # type Dm = DmTensor<i32, m![1], m![1], m![S], m![T, E]>;
+//! # type Tag = VrfTensor<i4, m![1], m![1], m![S], m![T, E]>;
+//!
+//! fn write_the_tag_it_reads(device: &mut Device, source: &Dm, tag: &mut Tag) -> Dm {
+//!     device.main.begin(source.view())
+//!         .fetch::<m![T], m![E]>().collect::<m![T], m![E]>()
+//!         .vector_init().vector_intra_slice_tag(&*tag)
+//!         .vector_write_tag_to(tag) // The pipeline still borrows `tag`.
+//!         .vector_final().commit_trim::<m![E]>().commit()
+//! }
+//! ```
+//!
+//! A pipeline that stashed cannot write tags: `vector_write_tag_to` takes only a stream that never
+//! stashed.
+//!
+//! ```compile_fail,E0599
+//! # #![feature(adt_const_params)]
+//! use furiosa_opt_std::prelude::*;
+//! # axes![S = 64, T = 2, E = 8];
+//! # type Dm = DmTensor<i32, m![1], m![1], m![S], m![T, E]>;
+//! # type Tag = VrfTensor<i4, m![1], m![1], m![S], m![T, E]>;
+//!
+//! fn write_after_a_stash(device: &mut Device, source: &Dm, tag: &mut Tag) -> Dm {
+//!     device.main.begin(source.view())
+//!         .fetch::<m![T], m![E]>().collect::<m![T], m![E]>()
+//!         .vector_init().vector_intra_slice_tag(TagMode::Zero)
+//!         .vector_stash()
+//!         .vector_fxp(FxpBinaryOp::AddFxp, Stash)
+//!         .vector_write_tag_to(tag) // The stream has stashed.
+//!         .vector_final().commit_trim::<m![E]>().commit()
 //! }
 //! ```
 
@@ -192,7 +232,7 @@ pub fn ve_vrf_strided_packet(
         .collect::<m![D], m![G]>()
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
-        .vector_fxp(FxpBinaryOp::AddFxp, &operand_vrf)
+        .vector_fxp(FxpBinaryOp::AddFxp, operand_vrf.view())
         .vector_final()
         .commit_trim::<m![G]>()
         .commit();
@@ -264,7 +304,7 @@ pub mod multi_axis {
             .collect::<m![T], m![A, B, C]>()
             .vector_init()
             .vector_intra_slice_tag(TagMode::Zero)
-            .vector_fxp(FxpBinaryOp::AddFxp, &bias_vrf)
+            .vector_fxp(FxpBinaryOp::AddFxp, bias_vrf.view())
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
@@ -295,7 +335,7 @@ pub mod multi_axis {
             .collect::<m![T], m![A, B, C]>()
             .vector_init()
             .vector_intra_slice_tag(TagMode::Zero)
-            .vector_fxp(FxpBinaryOp::AddFxp, &bias_vrf)
+            .vector_fxp(FxpBinaryOp::AddFxp, bias_vrf.view())
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
@@ -326,7 +366,7 @@ pub mod multi_axis {
             .collect::<m![T], m![A, B, C]>()
             .vector_init()
             .vector_intra_slice_tag(TagMode::Zero)
-            .vector_fxp(FxpBinaryOp::AddFxp, &bias_vrf)
+            .vector_fxp(FxpBinaryOp::AddFxp, bias_vrf.view())
             .vector_final()
             .commit_trim::<m![A, B, C]>()
             .commit::<m![T, A, B, C]>()
@@ -414,11 +454,86 @@ pub fn ve_ternary_vrf_over_immediate_budget(
             Branched::imm(TagGuard::matches([One, Ignore, Ignore, Ignore]), (0.0f32, 7.0f32))
                 .imm(TagGuard::matches([Zero, Zero, One, Ignore]), (-3.0f32, 100.0f32))
                 .imm(TagGuard::matches([Zero, One, Ignore, One]), (5.0f32, 50.0f32))
-                .rf(TagGuard::matches([Zero, One, Ignore, Zero]), (&scale_vrf, 1000.0f32)),
+                .rf(
+                    TagGuard::matches([Zero, One, Ignore, Zero]),
+                    (scale_vrf.view(), 1000.0f32),
+                ),
         )
         .vector_widen_concat::<m![NA], m![NT]>()
         .vector_final()
         .commit_trim::<m![NT]>()
+        .commit();
+
+    result.to_dram(&mut device.tdma)
+}
+
+/// A stored tag whose `Element` has the stream's size but not its order: the stream reads `[D, G]`
+/// (`G` per flit), while the tag stores `[G, D]`, so most tags would label a different element.
+///
+/// Expected: `does not match the tagged stream's mapping`, pinned by the snapshot and by the
+/// answer-key test that catches the Cpu panic. Storing the tag as `[D, G]` is the fix.
+#[device(chip = 1)]
+pub fn ve_tag_read_transposed(
+    device: &mut Device,
+    input: &DramTensor<i32, Chip, m![D, G]>,
+    tag: &DramTensor<i4, Chip, m![G, D]>,
+) -> DramTensor<i32, Chip, m![D, G]> {
+    let input_dm = input.to_dm::<Cluster, Slice, m![D, G]>(&mut device.tdma);
+    let tag_dm = tag.to_dm::<Cluster, Slice, m![G, D]>(&mut device.tdma);
+
+    let tag_vrf: VrfTensor<i4, Chip, Cluster, Slice, m![G, D]> = device
+        .sub
+        .begin(tag_dm.view())
+        .fetch::<m![1], m![G, D]>()
+        .collect::<m![1], m![G, D]>()
+        .to_vrf();
+
+    let result: DmTensor<i32, Chip, Cluster, Slice, m![D, G]> = device
+        .main
+        .begin(input_dm.view())
+        .fetch::<m![D], m![G]>()
+        .collect::<m![D], m![G]>()
+        .vector_init()
+        .vector_intra_slice_tag(&tag_vrf)
+        .vector_fxp(
+            FxpBinaryOp::AddFxp,
+            Branched::imm(TagGuard::matches([One, Ignore, Ignore, Ignore]), 1),
+        )
+        .vector_final()
+        .commit_trim::<m![G]>()
+        .commit();
+
+    result.to_dram(&mut device.tdma)
+}
+
+/// The [`ve_tag_read_transposed`] mismatch on the write side: the stream is `[D, G]`, while the tag
+/// stores `[G, D]`.
+///
+/// Expected: `does not match the tagged stream's mapping`, pinned by the snapshot and by the
+/// answer-key test that catches the Cpu panic. Writing the tag as `[D, G]` is the fix.
+#[device(chip = 1)]
+pub fn ve_tag_write_transposed(
+    device: &mut Device,
+    input: &DramTensor<i32, Chip, m![D, G]>,
+) -> DramTensor<i32, Chip, m![D, G]> {
+    let input_dm = input.to_dm::<Cluster, Slice, m![D, G]>(&mut device.tdma);
+
+    let mut tag: VrfTensor<i4, Chip, Cluster, Slice, m![G, D]> = VrfTensor::new();
+    let result: DmTensor<i32, Chip, Cluster, Slice, m![D, G]> = device
+        .main
+        .begin(input_dm.view())
+        .fetch::<m![D], m![G]>()
+        .collect::<m![D], m![G]>()
+        .vector_init()
+        .vector_intra_slice_tag(TagMode::Comparison([
+            Cmp::Greater(0),
+            Cmp::False,
+            Cmp::False,
+            Cmp::False,
+        ]))
+        .vector_write_tag_to(&mut tag)
+        .vector_final()
+        .commit_trim::<m![G]>()
         .commit();
 
     result.to_dram(&mut device.tdma)

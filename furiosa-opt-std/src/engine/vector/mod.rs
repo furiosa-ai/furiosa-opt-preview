@@ -17,7 +17,7 @@ pub mod stage;
 pub mod stash_slot;
 pub mod tensor;
 
-pub use branch::{BitReq, TagGuard, TagMode};
+pub use branch::{BitReq, TagGuard, TagMode, TagSource};
 pub use operand::{Branched, Stash};
 
 pub use filter::{PositionVectorFilter, VectorFilterTensor};

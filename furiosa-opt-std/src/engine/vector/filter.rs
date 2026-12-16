@@ -23,7 +23,7 @@ use crate::engine::vector::tensor::VectorFinalTensor;
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
-use crate::tensor::tu::{FixedPackets, Position, TagFiltered, TimeExtent, TuTensor};
+use crate::tensor::tu::{FixedPackets, PendingTagWrite, Position, TagFiltered, TimeExtent, TuTensor};
 
 /// Stream position right after a filter: the Vector Engine's `Filter` stage, as
 /// [`PositionVectorCast`](crate::engine::vector::cast::PositionVectorCast) is its `Cast` stage.
@@ -56,13 +56,13 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
     where
         D: VectorCast<OutD>,
     {
-        cast_stream(self.device, self.inner, self.time_extent)
+        cast_stream(self.device, self.inner, self.time_extent, self.tag_write)
     }
 
     /// Exits the Vector Engine.
     #[primitive(VectorTensor::vector_final)]
     pub fn vector_final(self) -> VectorFinalTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, B, E> {
-        VectorFinalTensor::new_with_time_extent(self.device, self.inner, self.time_extent)
+        VectorFinalTensor::new_with_time_extent(self.device, self.inner, self.time_extent, self.tag_write)
     }
 
     /// Rereads the stream's bits as `D2`. Emits no instruction, so it keeps the position.
@@ -76,6 +76,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
             device: self.device,
             time_extent: self.time_extent,
             _position: PhantomData,
+            tag_write: self.tag_write,
         }
     }
 }
@@ -90,8 +91,9 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
         data: &[D],
         input_elements: usize,
         bitmap: CollectBitmap,
+        tag_write: PendingTagWrite<'l>,
     ) -> Self {
-        // The device fills the rest of the last packet with zeros (Arena 329087).
+        // The device fills the rest of the last packet with zeros.
         let output = keep_positions(
             data,
             input_elements,
@@ -105,6 +107,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
             inner: Tensor::from_vec(output),
             time_extent: FixedPackets,
             _position: PhantomData,
+            tag_write,
         }
     }
 }
@@ -120,8 +123,9 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
         tags: &[TagBits],
         input_elements: usize,
         guard: TagGuard,
+        tag_write: PendingTagWrite<'l>,
     ) -> Self {
-        // The device fills the rest of the last packet with zeros (Arena 326119).
+        // The device fills the rest of the last packet with zeros.
         let (output, packets) = pack_admitted(
             data,
             tags,
@@ -136,6 +140,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
             inner: Tensor::from_vec(output),
             time_extent: TagFiltered(FilteredPackets::new(packets, PacketCount(Time::SIZE))),
             _position: PhantomData,
+            tag_write,
         }
     }
 }

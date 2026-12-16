@@ -117,7 +117,7 @@ axes![S = 64, F = 8, P = 8];
 
 fn select_values<'l>(
     condition: CollectTensor<'l, { Tu::Main }, i32, m![1], m![1], m![S], m![1], m![F]>,
-    values: &'l VrfTensor<i32, m![1], m![1], m![S], m![F]>,
+    values: VrfTensorView<'l, i32, m![1], m![1], m![S], m![F]>,
     output: DmTensorViewMut<'l, i32, m![1], m![1], m![S], m![P]>,
 ) {
     condition

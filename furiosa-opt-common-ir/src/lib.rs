@@ -86,6 +86,11 @@ impl TagBits {
         if raw < Self::COUNT { Some(Self(raw)) } else { None }
     }
 
+    /// The tag's four bits.
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+
     /// Every tag, in order: what a claim about guards is checked against.
     pub fn all() -> impl Iterator<Item = Self> {
         (0..Self::COUNT).map(Self)

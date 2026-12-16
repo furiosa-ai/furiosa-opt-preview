@@ -7,7 +7,7 @@
 //! # VE Entry / Exit
 //! - Entry (on CollectTensor / ContractTensor):
 //!   - `vector_init()` → initialized VE input
-//!   - `vector_init()`, then `vector_intra_slice_tag(TagMode)` → intra-slice (single stream)
+//!   - `vector_init()`, then `vector_intra_slice_tag(tag)` → intra-slice (single stream)
 //!   - `vector_init()`, then `vector_intra_slice_unzip(...)` → intra-slice (two-group)
 //!   - `vector_init()`, then `vector_inter_slice_reduce(...)` → inter-slice reduce
 //! - Exit: `vector_final()` from a `Way8` stage → `VectorFinalTensor` → commit/transpose
@@ -40,7 +40,8 @@ use crate::backend::internal::Backend as _;
 use crate::context::*;
 use crate::engine::vector::alu::RngdAlu;
 use crate::engine::vector::branch::{
-    BinaryBranchedOperand, RfPort, TagBits, TagGuard, TagMode, TernaryBranchedOperand, VeOperandLayout, apply_tag_mode,
+    BinaryBranchedOperand, RfPort, TagGuard, TagSource, TernaryBranchedOperand, VeOperandLayout, tag_bits,
+    to_stored_tag, verify_vrf_tag,
 };
 use crate::engine::vector::cast::VectorCast;
 use crate::engine::vector::cast::{VectorCastTensor, cast_stream};
@@ -54,8 +55,9 @@ use crate::engine::vector::op::{
     LogicBinaryOpI32, TernaryArgMode,
 };
 use crate::runtime::CurrentBackend;
-use crate::scalar::Scalar;
-use crate::tensor::tu::{FixedPackets, TagFiltered};
+use crate::scalar::{Scalar, i4};
+use crate::tensor::memory::VrfTensor;
+use crate::tensor::tu::{FixedPackets, PendingTagWrite, TagFiltered};
 use crate::tensor::*;
 
 use crate::engine::vector::operand::{
@@ -95,7 +97,7 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
         D: VectorCast<OutD>,
         // ANCHOR_END: cast_impl
     {
-        cast_stream(self.device, self.inner, FixedPackets)
+        cast_stream(self.device, self.inner, FixedPackets, PendingTagWrite::none())
     }
 
     /// Creates a new VectorInitTensor.
@@ -111,8 +113,8 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
 // VeTensorData - Common tensor data without context (shared by VectorTensor and VectorTensorPair)
 // ============================================================================
 
-/// Common tensor data for VE pipeline stages, without a context reference; shared between
-/// `VectorTensor` and `VectorTensorPair` groups.
+/// Common tensor data for VE pipeline stages, without a context reference or a tag write; shared
+/// between `VectorTensor` and `VectorTensorPair` groups.
 #[derive(Debug)]
 pub struct VeTensorData<
     S: stage::Stage<OutputWay = W>,
@@ -169,6 +171,8 @@ pub struct VectorTensor<
 > {
     pub(crate) device: &'l mut TuContext<{ T }>,
     pub(crate) data: VeTensorData<S, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>,
+    /// The tag write the pass holds until it stores its output.
+    pub(crate) tag_write: PendingTagWrite<'l>,
 }
 
 // ============================================================================
@@ -290,7 +294,7 @@ impl<
     const VE_ORDER: VeOrder,
 > VectorTensor<'l, T, S, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>
 {
-    /// Consumes the tensor and returns its parts.
+    /// Consumes the tensor and returns its parts, dropping the tag write as dropping the stream does.
     pub fn into_parts(
         self,
     ) -> (
@@ -303,7 +307,22 @@ impl<
         (self.device, inner, tag, ve_state)
     }
 
-    /// Consumes the tensor and returns device and data separately.
+    /// Consumes the tensor and returns its parts with the tag write, for a stage that passes it on.
+    pub(crate) fn into_parts_with_tag_write(
+        self,
+    ) -> (
+        &'l mut TuContext<{ T }>,
+        Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+        Tensor<u8, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+        VeState<Stash>,
+        PendingTagWrite<'l>,
+    ) {
+        let (inner, tag, ve_state) = self.data.into_parts();
+        (self.device, inner, tag, ve_state, self.tag_write)
+    }
+
+    /// Consumes the tensor and returns device and data separately, dropping the tag write as
+    /// dropping the stream does.
     pub fn into_ctx_and_data(
         self,
     ) -> (
@@ -349,6 +368,7 @@ impl<
         inner: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
         tag: Tensor<u8, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
         ve_state: VeState<Stash>,
+        tag_write: PendingTagWrite<'l>,
     ) -> Self {
         Self {
             device,
@@ -359,15 +379,32 @@ impl<
                 _stage: PhantomData,
                 _filter_state: PhantomData,
             },
+            tag_write,
         }
+    }
+
+    /// Creates the stream a pair's `_zip` merges into. It holds no tag write, as a pair starts at
+    /// `vector_intra_slice_unzip` and only a single stream writes tags.
+    pub(crate) fn from_zip(
+        device: &'l mut TuContext<{ T }>,
+        inner: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+        tag: Tensor<u8, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+        ve_state: VeState<Stash>,
+    ) -> Self {
+        Self::from_parts(device, inner, tag, ve_state, PendingTagWrite::none())
     }
 
     /// Creates a new VectorTensor from context and data.
     pub(crate) fn from_ctx_and_data(
         device: &'l mut TuContext<{ T }>,
         data: VeTensorData<S, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>,
+        tag_write: PendingTagWrite<'l>,
     ) -> Self {
-        Self { device, data }
+        Self {
+            device,
+            data,
+            tag_write,
+        }
     }
 
     /// Internal helper for binary operations: reads the stash the operand asks for, runs the op with ALU
@@ -394,6 +431,7 @@ impl<
         VectorTensor {
             device: self.device,
             data,
+            tag_write: self.tag_write,
         }
     }
 }
@@ -464,6 +502,7 @@ impl<
                 _stage: PhantomData,
                 _filter_state: PhantomData,
             },
+            tag_write: self.tag_write,
         }
     }
 }
@@ -491,7 +530,52 @@ impl<
     /// After this, commit/transpose are available through the stream tensor API.
     #[primitive(VectorTensor::vector_final)]
     pub fn vector_final(self) -> VectorFinalTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet> {
-        VectorFinalTensor::new(self.device, self.data.inner)
+        VectorFinalTensor::new_with_time_extent(self.device, self.data.inner, FixedPackets, self.tag_write)
+    }
+}
+
+// ============================================================================
+// Tag write
+// ============================================================================
+
+impl<
+    'l,
+    const T: Tu,
+    S: CanTransitionTo<stage::TagWrite>,
+    D: VeScalar,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    Time: M,
+    Packet: M,
+    const VE_ORDER: VeOrder,
+> VectorTensor<'l, T, S, D, Chip, Cluster, Slice, Time, Packet, Fresh, VE_ORDER, stage::Standalone, Way8>
+{
+    /// Writes each element's tag to the VRF tensor `dst`, which a later pipeline reads as a
+    /// [`TagSource`].
+    /// `dst` must label the stream ([`furiosa_opt_lower::config_vrf_tag`]) as a whole tensor.
+    /// Each `i4` in `dst` holds a tag's raw four bits, so tags 8..=15 read back negative.
+    ///
+    /// The tags are written when the pipeline stores its output (`commit`, `to_vrf`, or their
+    /// `_view` forms), so a pipeline dropped before then writes nothing. `dst` holds the tags of
+    /// the stream at the write: a later inter-slice reduction, filter, or cast does not change
+    /// them.
+    ///
+    /// A pipeline cannot both stash and write tags, so only a [`Fresh`] stream writes them.
+    #[primitive(VectorTensor::vector_write_tag_to)]
+    #[track_caller]
+    pub fn vector_write_tag_to<Element: M>(
+        self,
+        dst: &'l mut VrfTensor<i4, Chip, Cluster, Slice, Element>,
+    ) -> VectorTagWriteTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, VE_ORDER> {
+        verify_vrf_tag::<Element, Time, Packet>();
+        let tags = self.tag().map(to_stored_tag);
+        // SAFETY: `verify_vrf_tag` has checked that `Element` equals `Time` x `Packet` after
+        // normalization, so the logger writes the stream's tags as they stand.
+        let written = unsafe { tags.reshape::<m![{ Chip }, { Cluster }, { Slice }, { Element }]>() };
+        let (device, inner, tag, ve_state) = self.into_parts();
+        let tag_write = PendingTagWrite::new(&mut dst.inner.inner, written.inner);
+        VectorTensor::from_parts(device, inner, tag, ve_state, tag_write)
     }
 }
 
@@ -522,7 +606,7 @@ impl<
     where
         D: VectorCast<OutD>,
     {
-        cast_stream(self.device, self.data.inner, FixedPackets)
+        cast_stream(self.device, self.data.inner, FixedPackets, self.tag_write)
     }
 }
 
@@ -552,7 +636,7 @@ impl<
     ) -> VectorInterSliceReduceTensor<'l, T, i32, Chip, Cluster, OutSlice, OutTime, Packet, { VeOrder::IntraFirst }>
     {
         let reduced = self.data.inner.reduce(op.reduce_fn(), op.identity(), true);
-        create_inter_slice_reduce_tensor(self.device, reduced)
+        create_inter_slice_reduce_tensor(self.device, reduced, self.tag_write)
     }
 }
 
@@ -578,7 +662,7 @@ impl<
     ) -> VectorInterSliceReduceTensor<'l, T, f32, Chip, Cluster, OutSlice, OutTime, Packet, { VeOrder::IntraFirst }>
     {
         let reduced = self.data.inner.reduce(op.reduce_fn(), op.identity(), true);
-        create_inter_slice_reduce_tensor(self.device, reduced)
+        create_inter_slice_reduce_tensor(self.device, reduced, self.tag_write)
     }
 }
 
@@ -600,6 +684,7 @@ pub(crate) fn create_inter_slice_reduce_tensor<
 >(
     device: &'l mut TuContext<{ T }>,
     inner: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+    tag_write: PendingTagWrite<'l>,
 ) -> VectorInterSliceReduceTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, VE_ORDER> {
     VectorTensor {
         device,
@@ -610,6 +695,7 @@ pub(crate) fn create_inter_slice_reduce_tensor<
             _stage: PhantomData,
             _filter_state: PhantomData,
         },
+        tag_write,
     }
 }
 
@@ -624,12 +710,13 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
     /// Enters VE intra-slice pipeline (single stream).
     // ANCHOR: vector_intra_slice_tag
     #[primitive(VectorInitTensor::vector_intra_slice_tag)]
+    #[track_caller]
     pub fn vector_intra_slice_tag(
         self,
-        tag_mode: TagMode<D>,
+        tag: impl TagSource<D, Chip, Cluster, Slice, Time, Packet> + 'l,
     ) -> VectorTagTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, { VeOrder::IntraFirst }> {
         // ANCHOR_END: vector_intra_slice_tag
-        VectorTagTensor::new(self.device, self.inner, tag_mode)
+        VectorTagTensor::new(self.device, self.inner, tag)
     }
 
     /// Enters VE intra-slice pipeline (two-group / unzip).
@@ -659,7 +746,7 @@ impl<'l, const T: Tu, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
     {
         // ANCHOR_END: init_inter_slice_reduce_i32
         let reduced = self.inner.reduce(op.reduce_fn(), op.identity(), true);
-        create_inter_slice_reduce_tensor(self.device, reduced)
+        create_inter_slice_reduce_tensor(self.device, reduced, PendingTagWrite::none())
     }
 }
 // ANCHOR_END: vector_init_inter_slice_reduce_i32_impl
@@ -678,7 +765,7 @@ impl<'l, const T: Tu, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
     {
         // ANCHOR_END: init_inter_slice_reduce_f32
         let reduced = self.inner.reduce(op.reduce_fn(), op.identity(), true);
-        create_inter_slice_reduce_tensor(self.device, reduced)
+        create_inter_slice_reduce_tensor(self.device, reduced, PendingTagWrite::none())
     }
 }
 // ANCHOR_END: vector_init_inter_slice_reduce_f32_impl
@@ -726,11 +813,15 @@ impl<
     /// Enters intra-slice pipeline from inter-slice output. Requires VeOrder::InterFirst.
     /// Preserves VeOrder::InterFirst.
     #[primitive(VectorTensor::vector_intra_slice_tag)]
+    #[track_caller]
     pub fn vector_intra_slice_tag(
         self,
-        tag_mode: TagMode<D>,
+        tag: impl TagSource<D, Chip, Cluster, Slice, Time, Packet> + 'l,
     ) -> VectorTagTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, { VeOrder::InterFirst }> {
-        VectorTagTensor::new(self.device, self.data.inner, tag_mode)
+        VectorTensor {
+            tag_write: self.tag_write,
+            ..VectorTagTensor::new(self.device, self.data.inner, tag)
+        }
     }
 }
 
@@ -753,11 +844,12 @@ pub type VectorTagTensor<
 impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, const VE_ORDER: VeOrder>
     VectorTagTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, Fresh, VE_ORDER>
 {
-    /// Creates a new VectorTagTensor from inner tensor and tag mode.
+    /// Creates a tagged stream from its data and tag source.
+    #[track_caller]
     pub fn new(
         device: &'l mut TuContext<{ T }>,
         inner: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
-        tag_mode: TagMode<D>,
+        tag_source: impl TagSource<D, Chip, Cluster, Slice, Time, Packet> + 'l,
     ) -> Self {
         assert_eq!(
             Packet::SIZE,
@@ -765,8 +857,8 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
             "VectorTensor requires Packet of 8 elements (one flit) in Way8 mode, got {}",
             Packet::SIZE,
         );
-        let tag = apply_tag_mode(&inner, &tag_mode);
-        Self::from_parts(device, inner, tag, VeState::new())
+        let tag = tag_source.apply(&inner);
+        Self::from_parts(device, inner, tag, VeState::new(), PendingTagWrite::none())
     }
 }
 
@@ -930,17 +1022,24 @@ pub type VectorClipTensor<
     W = Way8,
 > = VectorTensor<'l, T, stage::Clip, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>;
 
+/// Tensor after a tag write, which only a stream that never stashed makes.
+pub type VectorTagWriteTensor<
+    'l,
+    const T: Tu,
+    D,
+    Chip,
+    Cluster,
+    Slice,
+    Time,
+    Packet,
+    const VE_ORDER: VeOrder,
+    FS = stage::Standalone,
+    W = Way8,
+> = VectorTensor<'l, T, stage::TagWrite, D, Chip, Cluster, Slice, Time, Packet, Fresh, VE_ORDER, FS, W>;
+
 // ============================================================================
 // Helper functions for applying operations with tag
 // ============================================================================
-
-/// One element's tag as [`TagBits`].
-///
-/// The tag stage writes four bits, so a wider value means the tags were built by something other than
-/// `apply_tag_mode` -- worth failing on rather than aliasing onto the low four bits.
-fn tag_bits(raw: u8) -> TagBits {
-    TagBits::try_new(raw).unwrap_or_else(|| panic!("a tag is four bits, but an element's tag is {raw:#04x}"))
-}
 
 /// Applies one VE pass: every cell takes the first filled slot of `operand` whose [`TagGuard`] its
 /// `tag` satisfies, and `combine` runs once with that slot's operands. A cell no slot claims passes
@@ -1225,8 +1324,8 @@ impl<
 
         let result = self.inner().map(&op_fn);
 
-        let (device, _inner, tag, ve_state) = self.into_parts();
-        VectorFxpToFpTensor::from_parts(device, result, tag, ve_state)
+        let (device, _inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
+        VectorFxpToFpTensor::from_parts(device, result, tag, ve_state, tag_write)
     }
 }
 
@@ -1260,12 +1359,12 @@ impl<
     ) -> VectorNarrowTensor<'l, T, D, Chip, Cluster, Slice, Time2, Packet2, Stash, VE_ORDER, FS, Way4> {
         verify_vector_narrow_split::<Time, Packet, Time2, Packet2>();
 
-        let (device, inner, tag, ve_state) = self.into_parts();
+        let (device, inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
 
         let split_inner = inner.transpose::<VeTensorShape<Chip, Cluster, Slice, Time2, Packet2>>(true);
         let split_eid = tag.transpose::<VeTensorShape<Chip, Cluster, Slice, Time2, Packet2>>(true);
 
-        VectorNarrowTensor::from_parts(device, split_inner, split_eid, ve_state)
+        VectorNarrowTensor::from_parts(device, split_inner, split_eid, ve_state, tag_write)
     }
 }
 
@@ -1300,12 +1399,12 @@ impl<
     ) -> VectorNarrowTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet2, Stash, VE_ORDER, FS, Way4> {
         verify_vector_narrow_trim::<Packet, Packet2>();
 
-        let (device, inner, tag, ve_state) = self.into_parts();
+        let (device, inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
 
         let stripped = inner.transpose::<VeTensorShape<Chip, Cluster, Slice, Time, Packet2>>(true);
         let stripped_eid = tag.transpose::<VeTensorShape<Chip, Cluster, Slice, Time, Packet2>>(true);
 
-        VectorNarrowTensor::from_parts(device, stripped, stripped_eid, ve_state)
+        VectorNarrowTensor::from_parts(device, stripped, stripped_eid, ve_state, tag_write)
     }
 }
 
@@ -1349,11 +1448,11 @@ impl<
         let (guard, op) = op.into_guarded_unary_op();
         self.ve_state_mut().use_alu(op.alu());
         let result = apply_unary_op_where(self.inner(), self.tag(), guard, op.unary_op_fn());
-        let (device, _inner, tag, ve_state) = self.into_parts();
-        VectorFpTensor::from_parts(device, result, tag, ve_state)
+        let (device, _inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
+        VectorFpTensor::from_parts(device, result, tag, ve_state, tag_write)
     }
 
-    /// Fp binary operation (f32 only). The operand is a const, `&VrfTensor`, or
+    /// Fp binary operation (f32 only). The operand is a const, a VRF view (`vrf.view()`), or
     /// [`Stash`](crate::prelude::Stash); the return typestate follows its [`StashTransition`].
     #[primitive(VectorTensor::vector_fp_binary)]
     pub fn vector_fp_binary<Op>(
@@ -1422,7 +1521,7 @@ impl<
         self.ve_state_mut().use_alu(op.alu());
         let op_fn = op.ternary_op_fn(Some(mode));
         let result = apply_ternary_op(self.inner(), self.tag(), op_fn, &operands, stash_data.as_ref());
-        let (device, _inner, tag, ve_state) = self.into_parts();
+        let (device, _inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
         let data = VeTensorData {
             inner: result,
             tag,
@@ -1431,7 +1530,7 @@ impl<
             _filter_state: PhantomData,
         }
         .apply_stash_transition::<Op>();
-        VectorFpTensor::from_ctx_and_data(device, data)
+        VectorFpTensor::from_ctx_and_data(device, data, tag_write)
     }
 }
 
@@ -1514,7 +1613,7 @@ impl<
 // ANCHOR_END: intra_slice_reduce_i32
     {
         self.ve_state_mut().use_alu(op.alu());
-        let (device, inner, tag, ve_state) = self.into_parts();
+        let (device, inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
         verify_reduce_label(
             Time::to_value(),
             Packet::to_value(),
@@ -1528,7 +1627,7 @@ impl<
             false,
         );
         let reduced_eid = reduce_tag::<Chip, Cluster, Slice, Time, Packet, OutTime, OutPacket>(tag);
-        VectorIntraSliceReduceTensor::from_parts(device, reduced_inner, reduced_eid, ve_state)
+        VectorIntraSliceReduceTensor::from_parts(device, reduced_inner, reduced_eid, ve_state, tag_write)
     }
 }
 
@@ -1589,7 +1688,7 @@ impl<
 // ANCHOR_END: intra_slice_reduce_f32
     {
         self.ve_state_mut().use_alu(op.alu());
-        let (device, inner, tag, ve_state) = self.into_parts();
+        let (device, inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
         verify_reduce_label(
             Time::to_value(),
             Packet::to_value(),
@@ -1603,7 +1702,7 @@ impl<
             false,
         );
         let reduced_eid = reduce_tag::<Chip, Cluster, Slice, Time, Packet, OutTime, OutPacket>(tag);
-        VectorIntraSliceReduceTensor::from_parts(device, reduced_inner, reduced_eid, ve_state)
+        VectorIntraSliceReduceTensor::from_parts(device, reduced_inner, reduced_eid, ve_state, tag_write)
     }
 }
 
@@ -1686,12 +1785,12 @@ impl<
     ) -> VectorWidenTensor<'l, T, D, Chip, Cluster, Slice, Time2, Packet2, Stash, VE_ORDER, FS, Way8> {
         verify_vector_widen_concat::<Time, Packet, Time2, Packet2>();
 
-        let (device, inner, tag, ve_state) = self.into_parts();
+        let (device, inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
 
         let concat_inner = inner.transpose::<VeTensorShape<Chip, Cluster, Slice, Time2, Packet2>>(true);
         let concat_eid = tag.transpose::<VeTensorShape<Chip, Cluster, Slice, Time2, Packet2>>(true);
 
-        VectorWidenTensor::from_parts(device, concat_inner, concat_eid, ve_state)
+        VectorWidenTensor::from_parts(device, concat_inner, concat_eid, ve_state, tag_write)
     }
 }
 
@@ -1726,12 +1825,12 @@ impl<
     ) -> VectorWidenTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet2, Stash, VE_ORDER, FS, Way8> {
         verify_vector_widen_pad::<Packet, Packet2>();
 
-        let (device, inner, tag, ve_state) = self.into_parts();
+        let (device, inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
 
         let padded = inner.transpose::<VeTensorShape<Chip, Cluster, Slice, Time, Packet2>>(true);
         let padded_eid = tag.transpose::<VeTensorShape<Chip, Cluster, Slice, Time, Packet2>>(true);
 
-        VectorWidenTensor::from_parts(device, padded, padded_eid, ve_state)
+        VectorWidenTensor::from_parts(device, padded, padded_eid, ve_state, tag_write)
     }
 }
 
@@ -1763,8 +1862,8 @@ impl<
         let op_fn = op.op_fn();
         let result = self.inner().map(&op_fn);
 
-        let (device, _inner, tag, ve_state) = self.into_parts();
-        VectorFpToFxpTensor::from_parts(device, result, tag, ve_state)
+        let (device, _inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
+        VectorFpToFxpTensor::from_parts(device, result, tag, ve_state, tag_write)
     }
 }
 
@@ -1904,10 +2003,10 @@ impl<
         };
         config_filter_by_tag(layouts, &<m![{ Chip }, { Cluster }]>::to_value())
             .unwrap_or_else(|error| panic!("{error}"));
-        let (device, inner, tag, _) = self.into_parts();
+        let (device, inner, tag, _, tag_write) = self.into_parts_with_tag_write();
         let input_elements = Time::SIZE * Packet::SIZE;
         let tags = tag.into_vec().into_iter().map(tag_bits).collect::<Vec<_>>();
-        VectorFilterTensor::select(device, &inner.into_vec(), &tags, input_elements, guard)
+        VectorFilterTensor::select(device, &inner.into_vec(), &tags, input_elements, guard, tag_write)
     }
 
     /// Keeps the packet positions `BITMAP` names (bit `i` is position `i`) of every packet and packs
@@ -1926,9 +2025,9 @@ impl<
             out_packet: Packet2::to_value(),
         };
         config_filter_by_bitmap(layouts, bitmap).unwrap_or_else(|error| panic!("{error}"));
-        let (device, inner, _, _) = self.into_parts();
+        let (device, inner, _, _, tag_write) = self.into_parts_with_tag_write();
         // A bitmap names packet positions rather than axes, so the kept elements move by position.
-        VectorFilterTensor::keep(device, &inner.into_vec(), Time::SIZE * Packet::SIZE, bitmap)
+        VectorFilterTensor::keep(device, &inner.into_vec(), Time::SIZE * Packet::SIZE, bitmap, tag_write)
     }
 }
 
@@ -1960,16 +2059,20 @@ impl<
     ) -> VectorTensor<'l, T, S, D2, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W> {
         let op_fn = HasConversionOp::<D, D2>::conversion_op_fn(&Reinterpret);
         let result = self.inner().map(&op_fn);
-        let (device, _inner, tag, ve_state) = self.into_parts();
-        VectorTensor::from_parts(device, result, tag, ve_state)
+        let (device, _inner, tag, ve_state, tag_write) = self.into_parts_with_tag_write();
+        VectorTensor::from_parts(device, result, tag, ve_state, tag_write)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use furiosa_opt_common_ir::{BitReq, BranchedOperand, TagGuard};
+    use furiosa_opt_common_ir::{BitReq, BranchedOperand, Cmp, TagGuard};
 
     use super::*;
+    use crate::engine::CollectTensor;
+    use crate::engine::vector::TagMode;
+    use crate::scalar::bf16;
+    use crate::tensor::memory::DmTensor;
 
     /// A reduced element keeps the tag of the first position of the last flit it covers, as measured
     /// on the device for a sum over flits and for a sum inside a packet.
@@ -2094,5 +2197,166 @@ mod tests {
         let out = apply_binary_op(&data, &tag, |a, b| a + b, &operand, Some(&stash));
 
         assert_eq!(out.into_vec(), vec![41, 1], "the unguarded cell is untouched");
+    }
+
+    /// A pass never stored writes no tags, as a compiled kernel has no tensor-unit operation for it.
+    /// An unstored pass left in a `let` still releases the context and `dst` at its last use, so the
+    /// next pass can reuse them in the same scope.
+    #[test]
+    fn a_tag_write_waits_for_the_pass_to_store_its_output() {
+        axes![S = 64, P = 8];
+        type Unit = m![1];
+        type Stream<'l> = CollectTensor<'l, { Tu::Main }, i32, Unit, Unit, m![S], Unit, m![P]>;
+        let mut main = TuContext::<{ Tu::Main }>::on();
+        let mut tag = VrfTensor::<i4, Unit, Unit, m![S], m![P]>::new();
+        let set_bit_0 = || TagMode::Comparison([Cmp::True, Cmp::False, Cmp::False, Cmp::False]);
+        let tags = |tag: &VrfTensor<i4, Unit, Unit, m![S], m![P]>| {
+            tag.clone()
+                .inner
+                .into_vec()
+                .into_iter()
+                .map(i32::from)
+                .collect::<Vec<_>>()
+        };
+
+        let _unstored = Stream::new(&mut main, Tensor::zeroed())
+            .vector_init()
+            .vector_intra_slice_tag(set_bit_0())
+            .vector_write_tag_to(&mut tag);
+        assert_eq!(tags(&tag), [0; 64 * 8]);
+
+        Stream::new(&mut main, Tensor::zeroed())
+            .vector_init()
+            .vector_intra_slice_tag(set_bit_0())
+            .vector_write_tag_to(&mut tag)
+            .vector_final()
+            .commit_trim::<m![P]>()
+            .commit::<m![P]>();
+        assert_eq!(tags(&tag), [1; 64 * 8]);
+    }
+
+    /// Every terminal that stores a pass's output performs its tag write, also after a cast, a
+    /// reinterpret, a filter, an inter-slice reduce, a transpose, or a commit cast. Nothing else checks
+    /// this: a new terminal or transition adds its row here.
+    #[test]
+    fn every_storing_terminal_performs_the_tag_write() {
+        axes![S = 64, P = 8, O = 8];
+        type Unit = m![1];
+        type Tag = VrfTensor<i4, Unit, Unit, m![S], m![P]>;
+        type Out = VrfTensor<i32, Unit, Unit, m![S], m![P]>;
+        type Dst = DmTensor<i32, Unit, Unit, m![S], m![O]>;
+        type Store = fn(&mut TuContext<{ Tu::Main }>, &mut TuContext<{ Tu::Sub }>, &mut Tag);
+        fn written<'l, const T: Tu>(
+            ctx: &'l mut TuContext<{ T }>,
+            tag: &'l mut Tag,
+        ) -> VectorTagWriteTensor<'l, T, i32, Unit, Unit, m![S], Unit, m![P], { VeOrder::IntraFirst }> {
+            CollectTensor::new(ctx, Tensor::zeroed())
+                .vector_init()
+                .vector_intra_slice_tag(TagMode::Comparison([Cmp::True, Cmp::False, Cmp::False, Cmp::False]))
+                .vector_write_tag_to(tag)
+        }
+        let rows: [(&str, Store); 13] = [
+            ("commit", |main, _, tag| {
+                written(main, tag)
+                    .vector_final()
+                    .commit_trim::<m![P]>()
+                    .commit::<m![P]>();
+            }),
+            ("commit_view after a tag filter", |main, _, tag| {
+                let mut dst = Dst::new();
+                written(main, tag)
+                    .vector_filter_by_tag::<Unit, m![O]>(TagGuard::all())
+                    .vector_final()
+                    .commit_trim::<m![O]>()
+                    .commit_view(dst.view_mut());
+            }),
+            ("to_vrf (main)", |main, sub, tag| {
+                written(main, tag).vector_final().to_vrf::<m![P]>(sub);
+            }),
+            ("to_vrf_view (main)", |main, sub, tag| {
+                let mut out = Out::new();
+                written(main, tag).vector_final().to_vrf_view(sub, out.view_mut());
+            }),
+            ("to_vrf (sub)", |_, sub, tag| {
+                written(sub, tag).vector_final().to_vrf::<m![P]>();
+            }),
+            ("to_vrf_view (sub)", |_, sub, tag| {
+                let mut out = Out::new();
+                written(sub, tag).vector_final().to_vrf_view(out.view_mut());
+            }),
+            ("commit after a cast", |main, _, tag| {
+                written(main, tag)
+                    .vector_cast::<i8, m![P # 32]>()
+                    .vector_final()
+                    .commit_trim::<m![P]>()
+                    .commit::<m![P]>();
+            }),
+            ("commit after a bitmap filter", |main, _, tag| {
+                written(main, tag)
+                    .vector_filter_by_bitmap::<0b1111_1111, Unit, m![O]>()
+                    .vector_final()
+                    .commit_trim::<m![O]>()
+                    .commit::<m![O]>();
+            }),
+            ("commit after an inter-slice reduce", |main, _, tag| {
+                written(main, tag)
+                    .vector_inter_slice_reduce::<m![1 # 64], Unit>(InterSliceReduceOpI32::Add)
+                    .vector_final()
+                    .commit_trim::<m![P]>()
+                    .commit::<m![P]>();
+            }),
+            (
+                "commit_cast after a reinterpret and an f32 inter-slice reduce",
+                |main, _, tag| {
+                    written(main, tag)
+                        .vector_reinterpret::<f32>()
+                        .vector_inter_slice_reduce::<m![1 # 64], Unit>(InterSliceReduceOpF32::Add)
+                        .vector_final()
+                        .commit_trim::<m![P]>()
+                        .commit_cast::<bf16>()
+                        .commit::<m![P]>();
+                },
+            ),
+            ("commit_cast_relu", |main, _, tag| {
+                written(main, tag)
+                    .vector_reinterpret::<f32>()
+                    .vector_final()
+                    .commit_trim::<m![P]>()
+                    .commit_cast_relu::<bf16>()
+                    .commit::<m![P]>();
+            }),
+            ("commit after a transpose", |main, _, tag| {
+                written(main, tag)
+                    .vector_final()
+                    .transpose::<m![P], m![1 # 8]>()
+                    .commit_trim::<m![1 # 2]>()
+                    .commit::<m![P, 1 # 2]>();
+            }),
+            (
+                "commit_view after a tag filter's reinterpret and cast",
+                |main, _, tag| {
+                    let mut dst = DmTensor::<bf16, Unit, Unit, m![S], m![O]>::new();
+                    written(main, tag)
+                        .vector_filter_by_tag::<Unit, m![O]>(TagGuard::all())
+                        .vector_reinterpret::<f32>()
+                        .vector_cast::<bf16, m![O # 16]>()
+                        .vector_final()
+                        .commit_trim::<m![O]>()
+                        .commit_view(dst.view_mut());
+                },
+            ),
+        ];
+        let mut main = TuContext::<{ Tu::Main }>::on();
+        let mut sub = TuContext::<{ Tu::Sub }>::on();
+        let missed = rows
+            .into_iter()
+            .filter(|(_, store)| {
+                let mut tag = Tag::new();
+                store(&mut main, &mut sub, &mut tag);
+                tag.inner.into_vec().into_iter().map(i32::from).collect::<Vec<_>>() != [1; 64 * 8]
+            })
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>();
+        assert!(missed.is_empty(), "no tag write after {missed:?}");
     }
 }

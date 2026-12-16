@@ -52,7 +52,7 @@ pub fn matmul_chip_reduce(
         .collect::<m![C / 8, C % 8], m![A % 8]>()
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
-        .vector_fxp(FxpBinaryOp::MulInt, &rhs_vrf)
+        .vector_fxp(FxpBinaryOp::MulInt, rhs_vrf.view())
         .vector_final()
         .commit_trim::<m![A % 8]>()
         .commit();

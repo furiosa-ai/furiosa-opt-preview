@@ -115,8 +115,8 @@ pub fn config_commit_slice(input: CommitSliceInput) -> Result<(), CommitSliceErr
                     destination,
                 });
             }
-            // A written slice's undefined values could pass the guard and overflow (Arena 329503),
-            // while a skipped one cannot (Arena 329504).
+            // A written slice's undefined values could pass the guard and overflow, while a skipped
+            // one cannot.
             (SliceContent::NoValue, SliceContent::NoValue)
                 if packets == StreamPackets::TagFiltered && !is_skipped(&destination, slice_position) =>
             {

@@ -6,7 +6,7 @@
 //!   kernel writes a condition; a bare operand needs none
 //! - [`VeOperandBuilder`]: what a [`Branched`] constructor returns, carrying the slots filled so far
 //!   and offering exactly the ones that may still follow, read-once enforced per pass
-//! - [`IntoBranchedOperand`]: every operand form (a constant, a VRF register, [`Stash`], the ternary
+//! - [`IntoBranchedOperand`]: every operand form (a constant, a [`VrfTensorView`], [`Stash`], the ternary
 //!   `(rhs, operand1)`, a [`Branched`] layout) as the slots it fills
 //! - [`StashTransition`]: how using an operand transitions the pipeline's stash typestate
 //!
@@ -66,7 +66,7 @@
 use std::marker::PhantomData;
 
 use furiosa_mapping::M;
-use furiosa_opt_lower::{VrfOperandInput, config_vrf_operand};
+use furiosa_opt_lower::{VrfStreamInput, config_vrf_operand};
 use furiosa_opt_macro::primitive;
 
 // From the modules that define these, not through this crate's own prelude: the prelude is the
@@ -80,7 +80,7 @@ use crate::engine::vector::stash_slot::{Occupied, Spent, StashState};
 use crate::engine::vector::tensor::VeTensorShape;
 use crate::scalar::VrfScalar;
 use crate::tensor::Tensor;
-use crate::tensor::memory::{VrfTensor, VrfTensorView};
+use crate::tensor::memory::VrfTensorView;
 // Straight from the common IR, not through `branch`, which deliberately does not re-export it: a
 // kernel author reaches a layout only through [`Branched`]. Named here because the builder holds one.
 use furiosa_opt_common_ir::{BranchedOperand, ImmSlot, SlotDefect};
@@ -91,7 +91,8 @@ pub trait VrfOperandScalar: VeScalar + VrfScalar {}
 impl<D: VeScalar + VrfScalar> VrfOperandScalar for D {}
 
 /// The operand that reads the stash: `vector_fp_binary(op, Stash)`, `vector_fp_ternary(op,
-/// (Stash, c))`. A value read more than once is not a stash -- use a read-many [`VrfTensor`].
+/// (Stash, c))`. A value read more than once is not a stash -- use a read-many
+/// [`VrfTensor`](crate::tensor::memory::VrfTensor).
 #[primitive(op::Stash)]
 #[derive(Debug, Clone, Copy)]
 pub struct Stash;
@@ -129,6 +130,7 @@ mod sealed {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be used as an operand here",
     label = "not usable as this op's operand",
+    note = "a VRF operand is a view: pass `vrf.view()`",
     note = "if this is `Stash`: a `vector_stash` has to come earlier, only one op may read it, and the \
             stream has to carry the same scalar and way it carried at that write (see `StashTransition`)"
 )]
@@ -372,13 +374,13 @@ impl<'l, Mapping: M> RegPayload<'l, f32, Mapping> for (f32, f32) {
 ///
 /// ```ignore
 /// tensor.vector_logic(LogicBinaryOpI32::BitAnd, Branched::imm(guard, 0x7fff_ffff))
-/// tensor.vector_fxp(FxpBinaryOp::AddFxpSat, Branched::imm(g0, 1).rf(g1, &scale_vrf))
+/// tensor.vector_fxp(FxpBinaryOp::AddFxpSat, Branched::imm(g0, 1).rf(g1, scale_vrf.view()))
 /// tensor.vector_fp_ternary(FpTernaryOp::FmaF, Branched::imm(guard, (2.0f32, 3.0f32)))
 /// ```
 ///
 /// The rule for a kernel author is one sentence: with no condition write the operand bare (`100`,
-/// `&vrf`, [`Stash`], `(2.0, 3.0)`), and with a condition say which *kind* of slot it drives -- an
-/// immediate register (`imm`) or the register-file port (`rf`).
+/// `vrf.view()`, [`Stash`], `(2.0, 3.0)`), and with a condition say which *kind* of slot it drives --
+/// an immediate register (`imm`) or the register-file port (`rf`).
 ///
 /// `imm` takes the next free immediate register; the kernel does not pick one, and which physical
 /// register a value lands in is command generation's to decide. What *is* preserved is call order: the
@@ -633,9 +635,9 @@ impl sealed::SlotSealed for FpUnaryOp {}
 impl sealed::SlotSealed for TagGuard {}
 
 /// What the pass's one rf port reads, as the argument to [`Branched::rf`] and to the builder's `rf`
-/// methods: `&vrf`, a [`VrfTensorView`], or [`Stash`] for a binary pass; `(source, operand1)` for a
-/// ternary pass. The argument names the arity, exactly as an `imm` value does, so no call needs a
-/// turbofish for it.
+/// methods: a [`VrfTensorView`] or [`Stash`] for a binary pass; `(source, operand1)` for a ternary
+/// pass. The argument names the arity, exactly as an `imm` value does, so no call needs a turbofish
+/// for it.
 pub trait PortArg<'l, D: VeScalar, Mapping: M, Reg: RegPayload<'l, D, Mapping>>: sealed::SlotSealed {
     /// Whether filling the port with this argument consumes the pipeline's stash: [`WithStash`] for a
     /// stash read, [`NoStash`] for a register read.
@@ -652,7 +654,7 @@ pub trait PortArg<'l, D: VeScalar, Mapping: M, Reg: RegPayload<'l, D, Mapping>>:
 fn verify_vrf_operand<Element: M, Time: M, Packet: M>() {
     // Not `unwrap_or_else`: a closure does not inherit `#[track_caller]`, so panicking inside one
     // reports this line rather than whatever the chain below forwarded.
-    if let Err(error) = config_vrf_operand(VrfOperandInput {
+    if let Err(error) = config_vrf_operand(VrfStreamInput {
         vrf_element: Element::to_value(),
         stream_time: Time::to_value(),
         stream_packet: Packet::to_value(),
@@ -686,21 +688,13 @@ pub(super) fn verify_ternary_immediate_budget<D: VeScalar, Mapping: M>(
     );
 }
 
-/// Prepares a borrowed VRF tensor through [`vrf_view_rf_port`].
-#[track_caller]
-fn vrf_rf_port<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>(
-    vrf: &'l VrfTensor<D, Chip, Cluster, Slice, Element>,
-) -> RfPort<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
-    vrf_view_rf_port(vrf.view())
-}
-
 /// Prepares a VRF operand in the stream's shape while retaining the source borrow.
-/// All VRF operand forms pass through here, so [`verify_vrf_operand`] runs in one place.
+/// Every VRF operand impl passes through here, so [`verify_vrf_operand`] runs in one place.
 ///
 /// `#[track_caller]` forwards diagnostics only while callers also forward it; a trait default or
 /// `fill_rf` may stop the reported location before the kernel call.
 #[track_caller]
-fn vrf_view_rf_port<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>(
+fn vrf_rf_port<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>(
     vrf: VrfTensorView<'l, D, Chip, Cluster, Slice, Element>,
 ) -> RfPort<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
     verify_vrf_operand::<Element, Time, Packet>();
@@ -710,26 +704,6 @@ fn vrf_view_rf_port<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Elem
 }
 
 /// A binary register read, under [`IntoBranchedOperand`]'s rules.
-impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
-    PortArg<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>, D>
-    for &'l VrfTensor<D, Chip, Cluster, Slice, Element>
-where
-    D: RegPayload<
-            'l,
-            D,
-            VeTensorShape<Chip, Cluster, Slice, Time, Packet>,
-            Port = RfPort<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
-        >,
-{
-    type Mark = NoStash;
-
-    #[track_caller]
-    fn into_port(self) -> RfPort<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
-        vrf_rf_port(self)
-    }
-}
-
-/// A binary register read through a view, under [`IntoBranchedOperand`]'s rules.
 impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
     PortArg<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>, D>
     for VrfTensorView<'l, D, Chip, Cluster, Slice, Element>
@@ -745,7 +719,7 @@ where
 
     #[track_caller]
     fn into_port(self) -> RfPort<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
-        vrf_view_rf_port(self)
+        vrf_rf_port(self)
     }
 }
 
@@ -764,20 +738,6 @@ where
 /// A ternary register read, carrying this branch's `operand1` alongside `operand0`.
 impl<'l, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
     PortArg<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>, (f32, f32)>
-    for (&'l VrfTensor<f32, Chip, Cluster, Slice, Element>, f32)
-{
-    type Mark = NoStash;
-
-    #[track_caller]
-    fn into_port(self) -> (RfPort<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>, f32) {
-        let (vrf, operand1) = self;
-        (vrf_rf_port(vrf), operand1)
-    }
-}
-
-/// A ternary register read through a view, carrying this branch's `operand1`.
-impl<'l, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
-    PortArg<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>, (f32, f32)>
     for (VrfTensorView<'l, f32, Chip, Cluster, Slice, Element>, f32)
 {
     type Mark = NoStash;
@@ -785,7 +745,7 @@ impl<'l, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
     #[track_caller]
     fn into_port(self) -> (RfPort<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>, f32) {
         let (vrf, operand1) = self;
-        (vrf_view_rf_port(vrf), operand1)
+        (vrf_rf_port(vrf), operand1)
     }
 }
 
@@ -832,14 +792,6 @@ impl Plain for i32 {}
 impl sealed::Sealed for f32 {}
 impl Plain for f32 {}
 impl<D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M> sealed::Sealed
-    for &VrfTensor<D, Chip, Cluster, Slice, Element>
-{
-}
-impl<D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M> Plain
-    for &VrfTensor<D, Chip, Cluster, Slice, Element>
-{
-}
-impl<D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M> sealed::Sealed
     for VrfTensorView<'_, D, Chip, Cluster, Slice, Element>
 {
 }
@@ -861,14 +813,10 @@ impl sealed::SlotSealed for f32 {}
 impl sealed::SlotSealed for Stash {}
 impl sealed::SlotSealed for () {}
 impl<D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M> sealed::SlotSealed
-    for &VrfTensor<D, Chip, Cluster, Slice, Element>
-{
-}
-impl<D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M> sealed::SlotSealed
     for VrfTensorView<'_, D, Chip, Cluster, Slice, Element>
 {
 }
-// `(operand0, operand1)` pairs, which is every ternary form: `(2.0, 3.0)`, `(&vrf, 3.0)`,
+// `(operand0, operand1)` pairs, which is every ternary form: `(2.0, 3.0)`, `(vrf.view(), 3.0)`,
 // `(Stash, 3.0)`.
 impl<A: sealed::SlotSealed, B: sealed::SlotSealed> sealed::SlotSealed for (A, B) {}
 // The builder, at any slot and either stash marker -- `IntoBranchedOperand` accepts it whatever it
@@ -890,8 +838,8 @@ impl<'l, Mapping: M> sealed::SlotSealed for GroupTernaryOperand<'l, Mapping> {}
 /// Two forms reach it, and they are the same job at different depths:
 ///
 /// - a **bare rhs** knows only *which slot* it drives (a constant an immediate register, a
-///   [`VrfTensor`] the rf port, [`Stash`] the stash read) and takes its guard from whoever is filling
-///   it in, which for a bare operand is [`Always`](TagGuard::all());
+///   [`VrfTensorView`] the rf port, [`Stash`] the stash read) and takes its guard from whoever is
+///   filling it in, which for a bare operand is [`Always`](TagGuard::all());
 /// - a [`Branched`] layout brings slots that already carry their own guards, so the guard handed down
 ///   has nothing left to say.
 ///
@@ -901,13 +849,14 @@ impl<'l, Mapping: M> sealed::SlotSealed for GroupTernaryOperand<'l, Mapping> {}
 /// tensor.vector_fxp(op, Branched::imm(guard, 16384))     // reg0 = (guard, 16384)
 /// ```
 ///
-/// `&VrfTensor` and [`VrfTensorView`] share the following shape rules.
+/// A [`VrfTensorView`] operand follows these shape rules.
 ///
 /// **Its `Chip` / `Cluster` / `Slice` are the stream's own.** The VE runs per slice, so at slice `s`
 /// an op reads the operand slice `s` holds, and one partitioned differently would read another
 /// slice's data. Every VRF impl below names the mapping
 /// [`VeTensorShape<Chip, Cluster, Slice, Time, Packet>`], so a mismatch has no impl at all;
-/// [`VrfTensor::reshape`] restates an operand that describes the same slices under another one.
+/// [`VrfTensor::reshape`](crate::tensor::memory::VrfTensor::reshape) restates an operand that
+/// describes the same slices under another one.
 ///
 /// **Its `Element` must be addressable by the VRF indexer** against the stream's `Time` / `Packet`:
 /// one access reads a single broadcast address, or a run of `Packet` consecutive cells.
@@ -934,6 +883,7 @@ impl<'l, Mapping: M> sealed::SlotSealed for GroupTernaryOperand<'l, Mapping> {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be this op's operand",
     label = "not this op's operand shape",
+    note = "a VRF operand is a view: pass `vrf.view()`",
     note = "a VRF operand carries the stream's own `Chip` / `Cluster` / `Slice`; when the two describe \
             the same slices, restate it with `VrfTensor::reshape`",
     note = "a constant operand carries the stream's scalar: `i32` for logic / fxp, `f32` for fp"
@@ -965,23 +915,8 @@ impl<'l, Mapping: M> IntoBranchedOperand<'l, f32, Mapping> for f32 {
     }
 }
 
-/// A VRF register drives the rf port, transposed to the op's tensor shape. VRF is read-many, so the
+/// A VRF view drives the rf port, transposed to the op's tensor shape. VRF is read-many, so the
 /// same register may feed several ops.
-impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
-    IntoBranchedOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>
-    for &'l VrfTensor<D, Chip, Cluster, Slice, Element>
-{
-    #[track_caller]
-    fn fill_slots(
-        self,
-        operand: &mut BinaryBranchedOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
-        guard: TagGuard,
-    ) {
-        assert_fill(operand.fill_rf(guard, vrf_rf_port(self)));
-    }
-}
-
-/// A VRF view drives the rf port, transposed to the op's tensor shape.
 impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
     IntoBranchedOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>
     for VrfTensorView<'l, D, Chip, Cluster, Slice, Element>
@@ -992,7 +927,7 @@ impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M
         operand: &mut BinaryBranchedOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
         guard: TagGuard,
     ) {
-        assert_fill(operand.fill_rf(guard, vrf_view_rf_port(self)));
+        assert_fill(operand.fill_rf(guard, vrf_rf_port(self)));
     }
 }
 
@@ -1044,6 +979,7 @@ where
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be this op's operand",
     label = "not this op's operand shape",
+    note = "a VRF operand is a view: pass `vrf.view()`",
     note = "a VRF operand carries the stream's own `Chip` / `Cluster` / `Slice`; when the two describe \
             the same slices, restate it with `VrfTensor::reshape` (`IntoBranchedOperand` states every \
             operand rule)"
@@ -1068,22 +1004,6 @@ impl<'l, Mapping: M> IntoTernaryOperand<'l, f32, Mapping> for (f32, f32) {
     }
 }
 
-/// A VRF `operand0` drives the rf port, which carries this branch's `operand1` with it.
-impl<'l, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
-    IntoTernaryOperand<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>
-    for (&'l VrfTensor<f32, Chip, Cluster, Slice, Element>, f32)
-{
-    #[track_caller]
-    fn fill_ternary_slots(
-        self,
-        operand: &mut TernaryBranchedOperand<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
-        guard: TagGuard,
-    ) {
-        let (vrf, operand1) = self;
-        assert_fill(operand.fill_rf(guard, (vrf_rf_port(vrf), operand1)));
-    }
-}
-
 /// A VRF view supplies `operand0` on the rf port, alongside this branch's `operand1`.
 impl<'l, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
     IntoTernaryOperand<'l, f32, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>
@@ -1096,7 +1016,7 @@ impl<'l, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
         guard: TagGuard,
     ) {
         let (vrf, operand1) = self;
-        assert_fill(operand.fill_rf(guard, (vrf_view_rf_port(vrf), operand1)));
+        assert_fill(operand.fill_rf(guard, (vrf_rf_port(vrf), operand1)));
     }
 }
 
@@ -1127,7 +1047,7 @@ impl<'l, Mapping: M, StashMark, Slot> IntoTernaryOperand<'l, f32, Mapping>
 pub type GroupOperand<'l, D, Mapping> = Option<BinaryBranchedOperand<'l, D, Mapping>>;
 
 /// Trait for converting a per-group operand into a [`GroupOperand`]. Accepts an `i32` or `f32`
-/// constant, a `&VrfTensor`, a [`VrfTensorView`], or `()` to skip the operation for this group (`None`).
+/// constant, a [`VrfTensorView`], or `()` to skip the operation for this group (`None`).
 ///
 /// Neither a [`Branched`] layout nor a [`Stash`] read is among them: a pair op spends both of a pass's
 /// guards on its two groups, and runs no stash read. Having no impl is what says so, at the kernel
@@ -1160,6 +1080,7 @@ pub type GroupOperand<'l, D, Mapping> = Option<BinaryBranchedOperand<'l, D, Mapp
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be this op's operand",
     label = "not this op's operand shape",
+    note = "a VRF operand is a view: pass `vrf.view()`",
     note = "a VRF operand carries the stream's own `Chip` / `Cluster` / `Slice`; when the two describe \
             the same slices, restate it with `VrfTensor::reshape` (`IntoBranchedOperand` states every \
             operand rule)"
@@ -1195,18 +1116,8 @@ impl<'l, Mapping: M> IntoGroupOperand<'l, f32, Mapping> for f32 {
     }
 }
 
-/// A VRF register drives the rf port. It is read-many, so both groups may name the same one, and
+/// A VRF view drives the rf port. VRF is read-many, so both groups may name the same register, and
 /// each group's stream is the pair's own.
-impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
-    IntoGroupOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>
-    for &'l VrfTensor<D, Chip, Cluster, Slice, Element>
-{
-    #[track_caller]
-    fn into_group_operand(self) -> GroupOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>> {
-        Some(self.into_branched_operand())
-    }
-}
-
 impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M, Packet: M>
     IntoGroupOperand<'l, D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>
     for VrfTensorView<'l, D, Chip, Cluster, Slice, Element>
@@ -1225,13 +1136,14 @@ impl<'l, D: VrfOperandScalar, Chip: M, Cluster: M, Slice: M, Element: M, Time: M
 pub type GroupTernaryOperand<'l, Mapping> = Option<TernaryBranchedOperand<'l, f32, Mapping>>;
 
 /// Converts a per-group ternary operand into a [`GroupTernaryOperand`]. Accepts `(operand0, operand1)`
-/// with `operand0` a constant, `&vrf`, or a [`VrfTensorView`]; an already-built `GroupTernaryOperand`;
+/// with `operand0` a constant or a [`VrfTensorView`]; an already-built `GroupTernaryOperand`;
 /// or `()` to skip the operation for this group.
 ///
 /// `(Stash, c)` is excluded, by the `T: Plain` bound below: a pair op reads no stash.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be this op's operand",
     label = "not this op's operand shape",
+    note = "a VRF operand is a view: pass `vrf.view()`",
     note = "a VRF operand carries the stream's own `Chip` / `Cluster` / `Slice`; when the two describe \
             the same slices, restate it with `VrfTensor::reshape` (`IntoBranchedOperand` states every \
             operand rule)"
@@ -1276,6 +1188,7 @@ mod tests {
     use crate::engine::vector::branch::BitReq::{Ignore, One, Zero};
     use crate::engine::vector::branch::{TagBits, VeOperandLayout};
     use crate::tensor::Tensor;
+    use crate::tensor::memory::VrfTensor;
 
     type Map = Broadcast<1>;
 
@@ -1333,14 +1246,14 @@ mod tests {
         assert!(reg1.is_none() && reg2.is_none() && !has_rf);
     }
 
-    /// A `&VrfTensor` argument sends the slot to the rf port instead of an immediate: the register is
+    /// A VRF view argument sends the slot to the rf port instead of an immediate: the register is
     /// transposed to the op's tensor shape and the three immediates stay empty. The port carrying the
     /// register's data is what distinguishes it from a stash read on the same slot.
     #[test]
     fn register_fills_the_rf_port_and_leaves_the_rest_unused() {
         let vrf: VrfTensor<i32, Map, Map, Map, VrfElement> = VrfTensor::from_inner(Tensor::splat(7));
         let operand: BinaryBranchedOperand<'_, i32, VrfStream> =
-            Branched::rf(TagGuard::all(), &vrf).into_branched_operand();
+            Branched::rf(TagGuard::all(), vrf.view()).into_branched_operand();
 
         let (rf_guard, port) = operand.rf_slot().as_ref().unwrap();
         let RfPort::External(rf_data, _) = port else {
@@ -1372,7 +1285,8 @@ mod tests {
 
         // The rf slot takes such a guard the same way, group 1 this time.
         let vrf: VrfTensor<f32, Map, Map, Map, VrfElement> = VrfTensor::from_inner(Tensor::splat(9.0));
-        let operand: BinaryBranchedOperand<'_, f32, VrfStream> = Branched::rf(GROUP1, &vrf).into_branched_operand();
+        let operand: BinaryBranchedOperand<'_, f32, VrfStream> =
+            Branched::rf(GROUP1, vrf.view()).into_branched_operand();
         let Some((rf_guard, RfPort::External(_, _))) = operand.rf_slot() else {
             panic!("a register read is `RfPort::External`")
         };
@@ -1480,7 +1394,7 @@ mod tests {
             Branched::imm(TagGuard::matches([One, Ignore, Ignore, Ignore]), 1.0f32)
                 .imm(TagGuard::matches([Zero, One, Ignore, Ignore]), 2.0f32)
                 .imm(TagGuard::matches([Zero, Zero, One, Ignore]), 3.0f32)
-                .rf(TagGuard::matches([Zero, Zero, Zero, One]), &vrf)
+                .rf(TagGuard::matches([Zero, Zero, Zero, One]), vrf.view())
                 .into_branched_operand();
 
         let ([reg0, reg1, reg2], has_rf) = slots(&operand);

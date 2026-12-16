@@ -24,7 +24,7 @@ pub(crate) fn forward<Cluster: M, Slice: M>(
         .collect::<m![H / 8], m![H % 8]>()
         .vector_init()
         .vector_intra_slice_tag(TagMode::Zero)
-        .vector_clip(ClipBinaryOpF32::Add, &residual_vrf)
+        .vector_clip(ClipBinaryOpF32::Add, residual_vrf.view())
         .vector_cast::<bf16, m![H % 8 # 16]>()
         .vector_final()
         .commit_trim::<m![H % 8]>()

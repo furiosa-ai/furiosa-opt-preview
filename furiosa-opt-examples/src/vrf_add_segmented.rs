@@ -43,7 +43,7 @@ fn vrf_add_kernel_segmented(
             .collect::<m![A % 2 = 1, B / 8], m![B % 8]>()
             .vector_init()
             .vector_intra_slice_tag(TagMode::Zero)
-            .vector_fxp(FxpBinaryOp::AddFxp, &rhs_vrf)
+            .vector_fxp(FxpBinaryOp::AddFxp, rhs_vrf.view())
             .vector_final()
             .commit_trim::<m![B % 8]>()
             .commit_view(out_view);

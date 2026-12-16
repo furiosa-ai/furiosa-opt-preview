@@ -13,7 +13,7 @@
 //! # Initialization / Entry (on CollectTensor / ContractTensor)
 //! ```text
 //! vector_init()                              → VectorInitTensor
-//!   ├─ vector_intra_slice_tag(TagMode)       → VectorTagTensor              { VeOrder::IntraFirst }
+//!   ├─ vector_intra_slice_tag(tag)           → VectorTagTensor              { VeOrder::IntraFirst }
 //!   ├─ vector_intra_slice_unzip(...)         → VectorTensorPair             { VeOrder::IntraFirst }
 //!   ├─ vector_inter_slice_reduce(op)         → VectorInterSliceReduceTensor { VeOrder::InterFirst }
 //!   └─ vector_cast()                         → VectorCastTensor
@@ -39,10 +39,15 @@
 //!
 //! # Intra-Slice Stage Flow (IntraSliceStage)
 //! ```text
-//! Tag → Logic → Fxp → FxpToFp → Narrow(Way4) → Fp → IntraSliceReduce → FpDiv → Widen(Way8) → FpToFxp → Clip
+//! Tag → Logic → Fxp → FxpToFp → Narrow(Way4) → Fp → IntraSliceReduce → FpDiv → Widen(Way8) → FpToFxp → Clip → TagWrite
 //! ```
 //! Each stage's `Stage::OutputWay` is the packet width of the stream it emits: Narrow, Fp,
 //! IntraSliceReduce and FpDiv emit `Way4`, and Widen emits `Way8` again.
+//!
+//! # Tag write
+//! `vector_write_tag_to(dst)` writes each element's tag to an `i4` VRF tensor from a `Way8`
+//! intra-slice stage of a `Standalone` stream that never stashed (`Fresh`), moving the stream to the
+//! last intra-slice stage `TagWrite`.
 //!
 //! # Filter
 //! `vector_filter_by_tag()` and `vector_filter_by_bitmap()` pack part of each slice into whole packets. They require `Way8` mode and the `Standalone` context.
@@ -73,7 +78,7 @@ use crate::engine::vector::scalar::VeScalar;
 use crate::runtime::CurrentBackend;
 use crate::scalar::Scalar;
 use crate::tensor::Tensor;
-use crate::tensor::tu::{FixedPackets, Position, TimeExtent, TuTensor};
+use crate::tensor::tu::{FixedPackets, PendingTagWrite, Position, TimeExtent, TuTensor};
 
 /// A VE stream's five-axis mapping, which the operand impls name to say an operand is read at the
 /// stream's own partition. Public because those impls are, and their headers spell it out.
@@ -108,11 +113,13 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
         constraints::assert_packet_one_flit::<D, Packet>();
     }
 
-    /// The Vector Engine's output with `time_extent`, as a filter leaves it.
+    /// The Vector Engine's output, with each slice's `time_extent` as the pipeline left it: all of
+    /// its packets, or a tag filter's prefix.
     pub(crate) fn new_with_time_extent(
         device: &'l mut TuContext<{ T }>,
         inner: Tensor<D, Self::Mapping, B>,
         time_extent: E,
+        tag_write: PendingTagWrite<'l>,
     ) -> Self {
         Self::check_constraints();
 
@@ -121,6 +128,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             inner,
             time_extent,
             _position: PhantomData,
+            tag_write,
         }
     }
 }
@@ -128,9 +136,10 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
 impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
     VectorFinalTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, B>
 {
+    /// A stream that starts at the Vector Engine's output, with no tag write, for examples.
     #[doc(hidden)]
     pub fn new(device: &'l mut TuContext<{ T }>, inner: Tensor<D, Self::Mapping, B>) -> Self {
-        Self::new_with_time_extent(device, inner, FixedPackets)
+        Self::new_with_time_extent(device, inner, FixedPackets, PendingTagWrite::none())
     }
 }
 

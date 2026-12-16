@@ -13,8 +13,8 @@ pub struct FilteredPackets {
 }
 
 /// A slice the commit writes that emits more packets than its filter's output holds. The device
-/// hangs once such a slice overflows by four packets (Arena 329481), so every model rejects any
-/// overflow. A slice the commit skips may overflow (Arena 329504).
+/// hangs once such a slice overflows by four packets, so every model rejects any overflow. A slice
+/// the commit skips may overflow.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
     "slice {slice} emits {} packets past its filter's output of {}; the kernel must keep at most that many \

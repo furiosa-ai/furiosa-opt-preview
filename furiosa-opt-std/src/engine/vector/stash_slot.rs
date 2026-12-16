@@ -8,7 +8,8 @@
 //! ```
 //!
 //! - [`Fresh`]: never written. `vector_stash` is defined only here, so the write happens at most
-//!   once.
+//!   once. `vector_write_tag_to` is defined only here too, as a pipeline cannot both stash and
+//!   write tags.
 //! - [`Occupied`]: holds a `Tensor<D, Mapping>`. The [`Stash`](crate::prelude::Stash) operand reads
 //!   it, and that read is defined only on `Occupied`, so the read happens at most once.
 //! - [`Spent`]: written and already read. Empty like `Fresh`, but a read lands here rather than

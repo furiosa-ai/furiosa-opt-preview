@@ -211,6 +211,7 @@ mod tests {
             name: format!("{kind:?}"),
             instruction: None,
             idle: vec![],
+            scopes: vec![],
         }
     }
 

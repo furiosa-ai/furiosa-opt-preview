@@ -184,6 +184,8 @@ pub struct Span {
     /// The contexts a wait left idle when the processor reaches `begin`, so `begin`'s stamp bounds
     /// when the last command on each of them ended.
     pub idle: Vec<Context>,
+    /// Enclosing `Device::scope` names from outermost to innermost.
+    pub scopes: Vec<String>,
 }
 
 /// What a span times, and so what its `end` marker stamps.
@@ -217,8 +219,8 @@ pub enum Context {
 /// Marker ids a profile hit can carry: its low 16 bits.
 pub const MARKER_IDS: u32 = 1 << 16;
 
-/// `FOPT` and `FOP2` named the formats earlier releases wrote.
-const MAGIC: &[u8; 4] = b"FOP3";
+/// `FOPT`, `FOP2`, and `FOP3` named the formats earlier releases wrote.
+const MAGIC: &[u8; 4] = b"FOP4";
 const CONFIG: bincode::config::Configuration = bincode::config::standard();
 
 #[cfg(test)]
@@ -255,6 +257,7 @@ mod tests {
                         end: 1,
                         instruction: Some("7".into()),
                         idle: vec![Context::Sub],
+                        scopes: vec!["outer".into(), "op:42".into()],
                     },
                     Span {
                         kind: Kind::Trip,
@@ -263,6 +266,7 @@ mod tests {
                         end: 3,
                         instruction: Some("8".into()),
                         idle: vec![],
+                        scopes: vec![],
                     },
                 ],
                 unmarked: 0,
@@ -285,7 +289,7 @@ mod tests {
         bytes.push(0);
         assert!(Image::parse(&bytes).is_err());
         bytes.pop();
-        for earlier in [b"FOPT", b"FOP2"] {
+        for earlier in [b"FOPT", b"FOP2", b"FOP3"] {
             bytes[..4].copy_from_slice(earlier);
             assert!(Image::parse(&bytes).is_err());
         }

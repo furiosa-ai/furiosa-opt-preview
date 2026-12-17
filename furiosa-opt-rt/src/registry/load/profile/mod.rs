@@ -102,6 +102,7 @@ impl Profile {
         };
         let bound = |stamp: Stamp| if stamp.exact { "exact" } else { "bound" };
         let task = span.kind == Kind::Task;
+        let scope = (!span.scopes.is_empty()).then(|| span.scopes.join("/"));
         tracing::info_span!(
             target: TARGET, "NPU", cat = "NPU", name = span.name, kernel = self.name,
             // A complete event carries its own extent, so a timeline reads device cycles, not the
@@ -114,6 +115,7 @@ impl Profile {
             issue_cycle = window.issue, begin_cycle = window.start.cycle, end_cycle = window.end.cycle,
             start_bound = bound(window.start), end_bound = bound(window.end),
             trip = window.trip, instruction_index = span.instruction.as_deref(),
+            scope = scope.as_deref(),
             recorded = task.then_some(recorded), attempted = task.then_some(attempted),
         );
     }
@@ -186,13 +188,14 @@ mod tests {
     /// a DMA `4` after the loop.
     fn image() -> Image<'static> {
         let executable = Executable::encode(&vec![vec![&b"code"[..]; 2]; 1]).unwrap();
-        let span = |kind, begin, end, name: &str, instruction: &str| image::Span {
+        let span = |kind, begin, end, name: &str, instruction: &str, scopes: &[&str]| image::Span {
             kind,
             begin,
             end,
             name: name.into(),
             instruction: Some(instruction.into()),
             idle: vec![],
+            scopes: scopes.iter().map(|s| (*s).into()).collect(),
         };
         Image::try_from(Parts {
             topology: Topology { chips: 1, pes: 8 },
@@ -217,10 +220,11 @@ mod tests {
                         name: "Task".into(),
                         instruction: None,
                         idle: vec![],
+                        scopes: vec![],
                     },
-                    span(Kind::Trip, 2, 5, "Trip", "3"),
-                    span(Kind::Command(Context::Main), 3, 4, "TuExec", "3.0"),
-                    span(Kind::Dma, 5, 6, "DMA", "4"),
+                    span(Kind::Trip, 2, 5, "Trip", "3", &[]),
+                    span(Kind::Command(Context::Main), 3, 4, "TuExec", "3.0", &["op:42"]),
+                    span(Kind::Dma, 5, 6, "DMA", "4", &["outer", "op:7"]),
                 ],
                 unmarked: 0,
             },
@@ -304,10 +308,41 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(named, [("Task", "task"), ("Trip", "trip"), ("TuExec", "main")]);
         assert_eq!(spans[2]["instruction_index"], "3.0");
+        assert_eq!(spans[2]["scope"], "op:42");
+        assert!(!spans[0].contains_key("scope"));
+        assert!(!spans[1].contains_key("scope"));
         assert_eq!(
             (spans[0]["recorded"].as_str(), spans[0]["attempted"].as_str()),
             ("5", "7")
         );
+    }
+
+    /// Scoped spans emit `scope=<s0/s1>` in TSV field order while unscoped spans omit `scope`.
+    #[test]
+    fn emits_scope_field_in_trace_spans() {
+        let profile = profile("3..5");
+        let hits = vec![hit(0, 0), hit(2, 10), hit(3, 11), hit(5, 20), hit(6, 30), hit(1, 99)];
+        let chunk = Chunk { attempted: 6, hits };
+        let spans = reported(&profile, &[vec![chunk]]);
+        let format_tsv = |fields: &BTreeMap<&'static str, String>| {
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("\t")
+        };
+        let tu = spans
+            .iter()
+            .find(|s| s.get("instruction_index").map(String::as_str) == Some("3.0"))
+            .unwrap();
+        let dma = spans
+            .iter()
+            .find(|s| s.get("instruction_index").map(String::as_str) == Some("4"))
+            .unwrap();
+        assert_eq!(tu["scope"], "op:42");
+        assert!(format_tsv(tu).contains("\tscope=op:42\t"));
+        assert_eq!(dma["scope"], "outer/op:7");
+        assert!(format_tsv(dma).contains("\tscope=outer/op:7\t"));
     }
 
     /// The epilogue enters its launch's span where it runs.

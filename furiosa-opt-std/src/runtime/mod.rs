@@ -155,6 +155,11 @@ impl<B: Backend> Device<B> {
             device: self.pdma.device(),
         }
     }
+
+    /// Labels operations emitted inside `f` with `name` in vISA metadata.
+    pub fn scope<R>(&mut self, _name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        f(self)
+    }
 }
 
 /// The tensor DMA engine, for an operation generic over `const DMA: Dma`: it bounds

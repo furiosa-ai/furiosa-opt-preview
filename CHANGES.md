@@ -6,12 +6,41 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [v0.11.0]
+
 ### Fixed
 
-- The Vector Engine's divider merges the two groups of a pair pass: `vector_fp_div_zip` and
-  `vector_fp_div_zip_with_mode` divide one group by the other in `Way4`, as `vector_fp_zip`
-  multiplies them. The pair-mode docs no longer say every zip runs in `Way8`; the fp and divider
-  zips run in `Way4`.
+- A Tensor Unit pass that transposes an `f32` stream and narrows it afterwards, as in
+  `.transpose::<..>().commit_trim::<..>().commit_cast::<bf16>()`, transposes 32-bit elements. The
+  Transpose Engine took the committed 16-bit type and transposed the stream as if it were 16-bit.
+- A runtime `if` whose one arm passes a scalar through unchanged no longer overwrites that scalar
+  where the code reads it again after the branch. In `count.min(2) - count.min(1)` both `min`
+  results shared `count`'s storage, so a loop that ran to their difference ran zero times.
+- A runtime `for` loop that reassigns a tensor it carries, then writes it through `view_mut()`,
+  carries the updated tensor to the next iteration and past the loop. A tensor that a reassigned
+  reference first pointed to keeps its own value after the loop; it used to read the loop's
+  result. Tuples and arrays of tensors carry through runtime loops and merge across `if` arms.
+- A runtime loop whose body overwrites a carried tensor without reading it, such as
+  `result = if take { .. } else { .. }` in every iteration, compiles. It was refused with
+  "contained in local_tensors but not referenced by any local instructions".
+- A runtime `if` that picks one of two existing DRAM tensors by reference,
+  `let selected = if pick == 0 { first } else { second };`, compiles, and a later
+  `selected.to_dm(..)` reads the tensor it picked. It was refused with "branch phi .. is produced
+  by neither arm". The selection is read-only: a `view_mut()` of it is refused.
+- A launch whose argument is a tile of a DRAM tensor, such as
+  `table.view().tile::<m![C], 1, Row>(3)`, runs. The kernel required the whole padded allocation
+  behind the tile (8 KiB for one 128-byte row of a 64 x 64 `bf16` table), so the launch was
+  refused. A DRAM argument now needs only the bytes the kernel reads or writes.
+- On the CPU, Vector Engine arithmetic matches the device at its edges. `ClipBinaryOpI32::AbsMin`
+  and `AbsMax` keep the left operand's sign and handle `i32::MIN`. `FxpBinaryOp::LeftShiftSat`
+  shifts by the low 5 bits of its amount and saturates, so `1` shifted by `31` gives `i32::MAX`.
+  The f32 binary, FMA, clip and divide operations flush subnormals to zero and return the
+  canonical NaN, and `Min` and `Max` propagate NaN.
+- On the CPU, an element that `vector_intra_slice_reduce` folds carries the tag of the first
+  position of its last flit, as on the device, instead of the tag of the last element folded.
+- `MappingExt::has_bottom_pad` and `has_no_padding` look only at padding that some position
+  reaches, so padding cut away by a resize, `%` or `/` no longer counts. Resolving a position of
+  a strided pair no longer reports `Top` or `Zero` padding as `Bottom`.
 - `for _ in` loops compile when nested, or when both arms of a runtime `if` hold one: each loop's
   index is a variable of its own, no longer mistaken for a scalar an enclosing loop carries or a
   branch merges.
@@ -21,11 +50,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   into `out.view_mut().tile::<..>(i)`, reaches `out`, which the kernel returned unchanged. A write
   into a mutable parameter inside a runtime `if` arm, through `out.view_mut()` or into `out` itself,
   is no longer refused with "writable parameter .. holds no output slot".
-- A table-lookup fetch whose contiguous elements a slice pass one sequencer iterator's count
-  compiles, as DeepSeek-V4's pair decodes a record's f4e2m1 gate and up codes. The count, applied
-  in elements before the tail counted fetch-size reads, kept contiguous axes from merging and could
-  leave a tail that was not a whole number of reads, refused with "failed to stride_exact". The axes
-  now merge whole and split back within the count once the tail counts reads.
+- A table-lookup fetch compiles when a slice's contiguous elements exceed one sequencer
+  iterator's count, as when a slice decodes a record's packed `f4e2m1` codes. It was refused with
+  "failed to stride_exact".
 - A write through a reshaped view of a whole tensor, `out.view_mut().reshape::<..>()`, reaches
   `out`; it was refused with "output .. must be a mutable parameter or view". A store through a
   tile of it, `.tile::<..>(y)`, into a parameter outside any loop reaches the parameter; it
@@ -48,12 +75,32 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   and `DramScalar`. `HbmBuffer`, `HbmBufferSlice`, and `HbmBufferSliceMut` become `DramBuffer`,
   `DramBufferSlice`, and `DramBufferSliceMut`. `to_hbm`, `to_hbm_view`, `hbm_chip_shuffle`, and
   `hbm_cluster_shuffle` become `to_dram`, `to_dram_view`, `dram_chip_shuffle`, and
-  `dram_cluster_shuffle`.
+  `dram_cluster_shuffle`. The `ToHbm` transfer future becomes `ToDram`.
+- Kernel compilation issues commands in the order the kernel writes them, including in runtime
+  loop bodies, instead of a searched order. This applies to direct compilation and to kernels
+  compiled automatically by Cargo. See [Kernel Optimizer](docs/src/tools/kernel-optimizer.md).
+- `stage::Way` is a trait implemented by the types `Way8` and `Way4`, and each Vector Engine
+  stage names the packet widths it receives and emits as `Stage::InputWay` and
+  `Stage::OutputWay`. The width parameter of `VectorTensor` and `VectorTensorPair` defaults to its
+  stage's `OutputWay` and must equal it, so a mismatched width is a compile error (E0271). Replace
+  `{ Way8 }` and `{ Way4 }` with `Way8` and `Way4`, or drop the parameter. A helper generic over a
+  stage needs only `S: stage::CanTransitionTo<Target>`, without a separate width bound.
+- An arithmetic or cast step after a zip keeps the zipped context, so pair mode's stash rule
+  still holds: a zip, then an operation, then `vector_stash()` is a compile error (E0599). It used
+  to compile and fail translation on a duplicate VRF cache read.
+- `commit()` and `commit_view()` accept only scalars data memory can hold
+  (`D: MaterializableScalar`): committing a pipeline-only `i5` or `i9` stream is a compile error.
+- A runtime `if` that chooses an operation setting for a later stage, such as
+  `if pick > 0 { FxpBinaryOp::AddFxp } else { FxpBinaryOp::SubFxp }`, is refused with
+  `cannot merge FxpBinaryOp(SubFxp) with FxpBinaryOp(AddFxp)` instead of compiling one arm's
+  setting. Two loop-carried references that start at the same tensor are refused with
+  `distinct states share the same initial tensor`.
+- A VRF operand keeps its tensor borrowed until the pipeline that reads it ends, so writing that
+  tensor while the pipeline is pending is a borrow error (E0502). A helper that returns the
+  pipeline takes the VRF tensor for the pipeline's lifetime `'l`.
 - `Bind` is a trait: a hand-written `DeviceSend` takes `bind: &mut dyn Bind<'a>` and hands each
   slot to `bind.slot(slice, access)`, and memory the device reaches through a slot's contents to
   `bind.hold(slice, access)`, which the launch holds without binding a slot.
-- `Function::launch_holding` is gone: a launch holds memory reached through an operand's contents
-  when it is supplied as `Argument::Hold(view, access)`.
 - `Cmp::LessUnsigned` and `Cmp::GreaterUnsigned` become `Cmp::LessAbs` and `Cmp::GreaterAbs`.
 - `VectorBranchTensor` becomes `VectorTagTensor`, named after the Vector Engine's tag stage
   (`vector_intra_slice_tag`) that returns it.
@@ -82,44 +129,55 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `TuTensor` takes a time extent `E` after the backend `B`, `FixedPackets` by default.
   `VectorFilterTensor`, `VectorCastTensor`, `VectorFinalTensor`, `CommitTrimTensor` and
   `CommitCastTensor` take `E` the same way.
-- Ordered launches use the same admission rules for `DramShared`, `Dram`, and `Sram`, including
-  on multiple chips. Peer-shared memory no longer has a separate exclusion or retry path;
-  executables must order peer accesses before the next launch can reuse the memory.
+- A launch may reuse memory from `DramBuffer::alloc_shared` that a launch submitted before it
+  still uses, on multiple chips too, as it may with chip-local memory; it was refused with
+  `DeviceError::Busy`. The kernels must order their peer accesses before the next launch reuses
+  the memory.
 - `gather::<..>().by_byte_offsets(index)` takes the index as a `DramTensorView`, a tile of an
   index tensor included, instead of `&DramTensor`: pass `index.view()`.
 - An operation that takes only a whole tensor is a method of the tensor, not of its view, so a tile
-  passed to it no longer compiles instead of panicking or failing translation.
-  `dm.view_mut().memset(..)` becomes `dm.memset(..)`, and `dst.view_mut().scatter::<..>()`
-  becomes `dst.scatter::<..>()`. `DramTensorView::dram_chip_shuffle` is gone: call
-  `DramTensor::dram_chip_shuffle`. To fill through a reshape, reshape the tensor, fill it, and
-  reshape it back.
-- An operation that also takes a tile is a method of the view. `chip_shuffle`, `chip_slice`,
-  `cluster_slice` and `cluster_swap` of `DmTensor` are removed: call them on `tensor.view()`.
-  `to_dm`, `to_dram` and `to_spm` stay on `DmTensor`, `DramTensor` and `SpmTensor` as the one
-  exception, no longer primitives but calls of the view's on `tensor.view()`.
+  passed to it no longer compiles instead of panicking or failing translation. An operation that
+  also takes a tile is a method of the view. `to_dm`, `to_dram` and `to_spm` stay on `DmTensor`,
+  `DramTensor` and `SpmTensor` as the one exception, as calls of the view's on `tensor.view()`.
+  The methods this moves are listed under Removed.
 - `furiosa-opt-lower`'s `VrfOperandInput` becomes `VrfStreamInput`: it pairs a VRF tensor's
   `Element` with the stream that reads or writes it.
 
 ### Added
 
 - `DramTensors<D, Chip, Element>` passes a runtime number of `DramTensor`s of one type to a device
-  function through one address table, which reads `len()` and selects `[i]` by a runtime index.
-- Kernel compilation uses the order written in the kernel, including in runtime loop bodies.
-  This applies to direct compilation and to kernels compiled automatically by Cargo. Drop the
-  `--schedule` flag from existing commands. See
-  [Kernel Optimizer](docs/src/tools/kernel-optimizer.md).
+  function through one address table: `DramTensors::new(&mut device.pdma, tensors).await?` writes
+  the table, and the kernel reads `len()` and selects `[i]` by a runtime index.
+- `vector_fp_div_zip` and `vector_fp_div_zip_with_mode` divide one group of a pair pass by the
+  other in `Way4`, as `vector_fp_zip` multiplies them.
+- `VrfTensor::new()` declares a VRF tensor without initializing it, and `view()` and `view_mut()`
+  return `VrfTensorView` and `VrfTensorViewMut`. `to_vrf_view(dst)` stores a collect-only or
+  Vector Engine pipeline into an existing VRF tensor through `vrf.view_mut()`, as `to_vrf()`
+  stores into a fresh one. VRF views cover the whole tensor and do not tile.
+- `fetch_table_lookup::<bf16>()` decodes an `f4e2m1` stream straight to `bf16`, two codes per
+  byte to two `bf16` values, so an NVFP4 or MXFP4 weight contracts against `bf16` activations
+  without a round trip through data memory. It was refused with
+  `cannot apply fetch_table_lookup() from f4e2m1 to bf16`.
+- Custom scalar values need no `const { .. }` in a device function: `bf16::from_f32(1.5)`,
+  `bf16::from_bits(0x3fc0)` and conversions such as `.to_f8e4m3()` fold to constants during
+  translation, as in `dm.memset(bf16::from_f32(1.5), &mut device.sub)`. `bf16`, `f8e4m3`,
+  `f8e5m2` and `f4e2m1` have `from_f32`, `from_bits`, `to_f32` and a `to_<float>` for each of the
+  other three, and `i4` has `from_i32`, all `const fn`. An argument that does not fold, such as a
+  loop index, is refused with "needs an argument that folds to a constant in a device function,
+  not a runtime value". `memset` also fills `f8e5m2` and `f4e2m1` tensors.
 - `vector_filter_by_tag` packs the elements a `TagGuard` admits, so each slice emits only the
-  packets its survivors fill, the `k`-th survivor at output position `k`, which the output names with
-  new axes. The stream's extent is `TagFiltered`, as in
-  `VectorFinalTensor<.., m![P], CurrentBackend, TagFiltered>`. It reaches data memory only through `commit_view`,
-  which writes the packets that arrive and keeps the rest of the destination. A written slice with
-  more survivors than the output holds is an error, and a padded slice of the stream must go to a
-  `#{!}` slice of the destination. On padded chips or clusters the output holds every packet a slice
-  reads. It cannot follow the Inter-Slice Reducer, which clears every
-  tag bit.
+  packets its survivors fill, the `k`-th survivor at output position `k`, which the output names
+  with new axes. The stream's extent is `TagFiltered`, as in
+  `VectorFinalTensor<.., m![P], CurrentBackend, TagFiltered>`. It reaches data memory only through
+  `commit_view`, which writes the packets that arrive and keeps the rest of the destination. A
+  written slice with more survivors than the output holds is an error, and a padded slice of the
+  stream must go to a `#{!}` slice of the destination. On padded chips or clusters the output holds
+  every packet a slice reads. A tag filter refuses an input stream that holds padding. It cannot
+  follow the Inter-Slice Reducer, which clears every tag bit.
 - `vector_filter_by_bitmap` keeps fixed positions of every packet, which is also how packet padding
   is dropped or kept in part. The output names the kept positions with the stream's own axes or
-  renames them with new ones when the input holds no padding. It fills every output packet, so the stream goes wherever a
+  renames them with new ones when the input holds no padding. It fills every output packet, so the
+  stream goes wherever a
   `FixedPackets` stream does.
 - `DramTensorView::unpad` drops an outermost padding factor, as `DmTensorView::unpad` does:
   `tile::<m![L], 1, m![L = 1 # 4, A]>(at).unpad::<m![A]>()` is one layer of a layer-major stack,
@@ -127,9 +185,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   compiles on the device too.
 - `GatherPlan::to_dm_view(dma, destination)` gathers into an existing data-memory view and leaves
   the rest of its tensor unchanged.
-- `DmTensor::reinterpret::<D2, Element2>()` views a tensor's bytes as another scalar without
-  moving them. `Element` cells of `D` and `Element2` cells of `D2` must span the same bytes; tile
-  the result to pick cells.
+- `unsafe { tensor.reinterpret::<D2, Element2>() }` reads a `DmTensor`'s bytes as another scalar
+  through a `DmTensorView`, without moving them. `Element` cells of `D` and `Element2` cells of
+  `D2` must span the same bytes; tile the result to pick cells.
 - `to_vrf` and `to_vrf_view` support `i4` storage alongside `f32` and `i32`, including from
   finalized Vector Engine output. VRF operand reads still accept only `f32` and `i32`.
 - A device `for` loop may end at a value known only at run time, such as `0..count`; on the device,
@@ -140,7 +198,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   on every chip in the device, including argument padding. Pass `&SpmTensor` for local reads and
   `&mut SpmTensor` for local reads and writes. The body is an `Fn` closure, and the scalars it
   returns are collected into the `SpmScalar`s the destination type names. Scalar access uses PE 0,
-  and DMA and Tensor Unit operations stay outside the closure. See [Per Cluster](docs/src/computing-tensors/per-cluster.md).
+  and DMA and Tensor Unit operations stay outside the closure. See
+  [Per Cluster](docs/src/computing-tensors/per-cluster.md).
 - `SpmTensor::get(index)` returns `SpmScalar<D, Chip, Cluster>`, with one value read from the same
   element position in each chip's active clusters. Pass `&SpmScalar` to `per_cluster` to receive
   the current cluster's value as `D`; `uniform_value()` returns `D` directly when both `Chip` and
@@ -164,10 +223,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   clusters per chip. `per_cluster` uses these counts for its host iteration bounds.
 - `per_cluster` bodies use the same graph lowering as the enclosing device function and can
   write multiple SPM tensors. Each scalar holds one element on PE 0 per active chip and cluster.
-  Runtime element indices and `min`/`max` are supported; `for`
-  loops need a zero start and a positive compile-time end. Branch conditions must be uniform
-  across chips and clusters when their arms execute statements; selecting between existing scalar
-  values can vary per chip and cluster. Runtime `panic!` and `assert!` are not yet supported,
+  Runtime element indices and `min`/`max` are supported. `for` loops start at zero. A body made
+  only of scalar computations and SPM `get`/`set` runs on each cluster's core as one program, so
+  its branch conditions and loop ends may differ by chip and cluster, as in
+  `for i in 0..lengths.get(p)`. Elsewhere a branch that executes statements needs a condition with
+  the same value across chips and clusters. Runtime `panic!` and `assert!` are not yet supported,
   including the assertion emitted by `clamp`.
 - `slice_tile()` on a DM view compiles for the device: `commit_view` into a mutable Slice tile
   writes only the tile's slices. Only the constant start index `0` is supported yet; the CPU
@@ -181,8 +241,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   negative discriminant and a `match` arm on a negative `isize` are refused with an error.
 - `HostBuffer::from_owner(owner)` wraps ordinary memory the caller allocated (such as a HugeTLB or
   file mapping) without a copy so a `HostTensor` can own it directly; `owner` implements
-  `AsRef<[u8]> + AsMut<[u8]> + Send + Sync + 'static`. Redundant `HostBuffer::from_vec` is removed
-  in favor of `HostBuffer::from(Vec<u8>)`.
+  `AsRef<[u8]> + AsMut<[u8]> + Send + Sync + 'static`.
 - `vector_intra_slice_tag(&tag)` reads a stored tag from an `i4` VRF tensor. The tag's `Element`
   mapping must equal the tagged stream's `Time` x `Packet` after normalization, including element
   order; after `vector_inter_slice_reduce()`, that is the reduced stream. See
@@ -194,6 +253,22 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   on the device and on the host alike, so a pipeline dropped before that writes nothing. A pipeline
   that stashed cannot write tags; the call does not compile. See
   [TagWrite](docs/src/computing-tensors/vector-engine/intra-slice-chain.md#tagwrite).
+
+### Removed
+
+- `DmTensorViewMut::memset`: call `DmTensor::memset`, as in `dm.memset(..)`. To fill through a
+  reshape, reshape the tensor, fill it, and reshape it back.
+- `DramTensorViewMut::scatter`: call `DramTensor::scatter`, as in `dst.scatter::<..>()`.
+- `DramTensorView::dram_chip_shuffle` (v0.10.0's `HbmTensorView::hbm_chip_shuffle`): call
+  `DramTensor::dram_chip_shuffle`.
+- `DmTensor::chip_shuffle`, `chip_slice`, `cluster_slice` and `cluster_swap`: call them on
+  `tensor.view()`.
+- `Function::launch_holding`: supply memory reached through an operand's contents as
+  `Argument::Hold(view, access)`.
+- `VectorTensor::from_parts` and `from_ctx_and_data` are no longer public.
+- `stage::Output` and `Way::packet_elements`, with `stage::Way` now a trait (see Changed).
+- `CanApplyCast`, with `.cast()` now `.vector_cast()` (see Changed).
+- `HostBuffer::from_vec`: write `HostBuffer::from(bytes)`.
 
 ## [v0.10.0]
 

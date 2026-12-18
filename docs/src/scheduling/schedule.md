@@ -99,7 +99,7 @@ The fixed RLIR timeline shows the scheduled lifetimes of operations using Main, 
 Inspect the operations and their dependencies by opening the schedule JSON in the [Schedule Viewer](../tools/schedule-viewer.md).
 
 ```bash
-cargo furiosa-opt compile -p furiosa-opt-examples --exact mnist::forward --dump-schedule mnist.json
+cargo furiosa-opt compile -p furiosa-opt-examples --exact mnist::forward --emit schedule -o mnist.json
 ```
 
 ![Fixed MNIST forward timeline for Main, Sub, and DMA](../images/scheduler-mnist-fixed.png)

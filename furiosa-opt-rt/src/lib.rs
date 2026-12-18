@@ -15,6 +15,7 @@ pub mod registry;
 pub use buffer::{Access, Buffer, BufferSlice, BufferSliceMut, Lease};
 pub use device::{Clock, ClockReading, Device};
 pub use function::{Argument, Arguments, Each, Epilogue, Function, Launch, Supplied, Supply};
+pub use furiosa_opt_abi::image::Image;
 pub use pinned::{HostBufferSlice, HostBufferSliceMut, Pinned};
 pub use placement::{Placement, ToPlacements, Topology};
 

@@ -1,9 +1,13 @@
 //! The kernel driver's interface: device nodes, mapping offsets, ioctl payloads and calls, and
 //! sysfs.
 
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::arch::rngd::{DOORBELLS, MAX_CHIPS};
+use crate::{Error, Result};
 
 pub(crate) mod map;
 pub(crate) mod usage;
@@ -193,6 +197,35 @@ pub(crate) struct DmabufCommand {
 
 pub(crate) fn node(chip: u8, name: &str) -> String {
     format!("{NODES}/npu{chip}{name}")
+}
+
+/// Host-usable HBM window size in bytes for `chip` from `NPU_GET_AVAILABLE_DRAM`, rounded down to
+/// 4 KiB pages as `NPU_MGMT_SET_PE_ATU` requires and cached process-wide.
+pub(crate) fn dram_size(chip: u8) -> Result<u64> {
+    const PAGE_SIZE: u64 = super::dram::PAGE as u64;
+    static DRAM_SIZE: OnceLock<u64> = OnceLock::new();
+    if let Some(&size) = DRAM_SIZE.get() {
+        return Ok(size);
+    }
+    let path = node(chip, "bar4");
+    let bar = File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|why| Error::Device(format!("{path}: {why}")))?;
+    let mut usable = BarInfo::default();
+    // SAFETY: `usable` is a valid writable `BarInfo` for this ioctl.
+    unsafe { available_dram(bar.as_raw_fd(), &mut usable) }
+        .map_err(|why| Error::Device(format!("npu{chip} asking for the usable window: {why}")))?;
+    let raw_size = usable.size;
+    let size = raw_size & !(PAGE_SIZE - 1);
+    if size == 0 {
+        return Err(Error::Device(format!(
+            "npu{chip} returned an invalid usable DRAM size ({raw_size})"
+        )));
+    }
+    let _ = DRAM_SIZE.set(size);
+    Ok(size)
 }
 
 /// The driver's IPC deadline for `chip`, when sysfs tells it.

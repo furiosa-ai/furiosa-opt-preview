@@ -67,6 +67,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - A gather or scatter compiles when its data-memory side spreads over a slice count that is not a
   power of two (160 of 256 slices, say), in one partition axis or several. It stopped with an
   internal compiler error in DMA segmentation.
+- `by_spm_positions` refuses an index held in cluster 0 alone (cluster mapping `1 # 2`) when the
+  values sit on both clusters: a DMA reads only its own cluster's SPM, so cluster 1 had no list to
+  read. Such a kernel used to compile.
 
 ### Changed
 
@@ -133,7 +136,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   still uses, on multiple chips too, as it may with chip-local memory; it was refused with
   `DeviceError::Busy`. The kernels must order their peer accesses before the next launch reuses
   the memory.
-- `gather::<..>().by_byte_offsets(index)` takes the index as a `DramTensorView`, a tile of an
+- `gather::<..>().by_dram_byte_offsets(index)` takes the index as a `DramTensorView`, a tile of an
   index tensor included, instead of `&DramTensor`: pass `index.view()`.
 - An operation that takes only a whole tensor is a method of the tensor, not of its view, so a tile
   passed to it no longer compiles instead of panicking or failing translation. An operation that
@@ -142,6 +145,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   The methods this moves are listed under Removed.
 - `furiosa-opt-lower`'s `VrfOperandInput` becomes `VrfStreamInput`: it pairs a VRF tensor's
   `Element` with the stream that reads or writes it.
+- `cargo furiosa-opt compile` replaces the `--dump-*` flags (`--dump-visa`, `--dump-dfg`,
+  `--dump-ir`, `--dump-graph`, `--dump-schedule`, `--dump-summary`) with `-o`/`--output <PATH>`
+  and `--emit <KIND>[=<PATH>]` (repeatable or comma-separated to emit multiple stages in one run).
+  The default output of `-o` is a standalone ELF64 compiler image (`--emit image`).
+- The compiler image format (`furiosa-opt-abi::image::Image`) is now a standard little-endian
+  ELF64 relocatable object (`ET_REL`, `EM_NONE`) carrying zero-copy `.furiosa.exec` (`FOE1`) and
+  `.furiosa.weight`/`.furiosa.weight.shared` sections plus JSON `.furiosa.contract` and
+  `.furiosa.profile` sections, inspectable and extensible with standard ELF tools (`readelf`,
+  `objcopy`). Recompile standalone images with this SDK.
+- `by_byte_offsets` and `by_positions` on a gather or scatter become `by_dram_byte_offsets` and
+  `by_spm_positions`, naming where the index sits next to its unit.
 
 ### Added
 
@@ -253,6 +267,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   on the device and on the host alike, so a pipeline dropped before that writes nothing. A pipeline
   that stashed cannot write tags; the call does not compile. See
   [TagWrite](docs/src/computing-tensors/vector-engine/intra-slice-chain.md#tagwrite).
+- `furiosa-opt-rt --features cli` builds a `furiosa-opt-rt` executable that runs standalone ELF64
+  compiler images directly (`furiosa-opt-rt [--chips ...] <IMAGE> -i <IN>... -o <OUT>...`, usable
+  as a `binfmt_misc` interpreter).
+- `by_spm_byte_offsets` on a gather or scatter takes byte offsets from an `&SpmTensor`. Each PE
+  reads its share of the index from one scratchpad of its own cluster; a share spread over several
+  scratchpads, or held in another cluster, is refused.
 
 ### Removed
 

@@ -11,10 +11,11 @@
 //!     └── scatter::<IndexedAxis, Payload>  →  Begin
 //!
 //! Begin
-//!     ├── by_byte_offsets::<Domain>        →  WithByteOffsets   (index in DRAM)
-//!     └── by_positions::<Domain>           →  WithPositions     (index in SPM)
+//!     ├── by_dram_byte_offsets::<Domain>   →  WithByteOffsets   (index in DRAM)
+//!     ├── by_spm_byte_offsets::<Domain>    →  WithSpmIndex      (index in SPM)
+//!     └── by_spm_positions::<Domain>       →  WithSpmIndex      (index in SPM)
 //!
-//! WithByteOffsets, WithPositions           (every IndexedScatter stage)
+//! WithByteOffsets, WithSpmIndex            (every IndexedScatter stage)
 //!     ├── from_dm                          →  runs the scatter, consuming the DM tensor
 //!     └── from_dm_view                     →  runs the scatter from a DM view
 //! ```
@@ -23,7 +24,7 @@
 //! A scatter has no prefix step. It reads DM and writes DRAM, and takes no DM destination, so
 //! [`super::layout`]'s DM write rule does not apply to it.
 
-use super::gather::{Begin, IndexSource};
+use super::gather::{Begin, IndexSource, index_over, index_unit, spm_placement};
 use std::marker::PhantomData;
 
 use furiosa_mapping::*;
@@ -34,11 +35,10 @@ use crate::context::*;
 use crate::scalar::*;
 use crate::tensor::*;
 
-use crate::backend::indirect::IndexUnit;
 use crate::tensor::memory::*;
 use furiosa_opt_lower::{
-    DmPlacement, IndexMapping, ScatterPayload, SpmPlacement, scatter_payload, validate_index_chip,
-    validate_scatter_payload, validate_scatter_updates, validate_spm_indirect_index,
+    DmPlacement, IndexPlacement, ScatterPayload, SpmPlacement, scatter_payload, validate_index_chip,
+    validate_scatter_payload, validate_scatter_updates,
 };
 use std::num::NonZeroUsize;
 
@@ -79,10 +79,10 @@ pub trait IndexedScatter<B: Backend>: ScatterStage<B> {
     type Domain: M;
 }
 
-/// SPM positions over `Domain`, the named cluster axes followed by the index list.
+/// An SPM index over `Domain` (see `IndexPlacement::domain`), holding positions or byte offsets.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct WithPositions<IdxAxes, Domain>(PhantomData<(IdxAxes, Domain)>);
+pub struct WithSpmIndex<IdxAxes, Domain>(PhantomData<(IdxAxes, Domain)>);
 
 /// Byte offsets held in DRAM; the index's own mapping is the domain.
 #[doc(hidden)]
@@ -93,7 +93,7 @@ impl<B: Backend> ScatterStage<B> for Begin {
     type IndexTensor<'l> = ();
 }
 
-impl<IdxAxes: M, Domain: M, B: Backend> ScatterStage<B> for WithPositions<IdxAxes, Domain> {
+impl<IdxAxes: M, Domain: M, B: Backend> ScatterStage<B> for WithSpmIndex<IdxAxes, Domain> {
     type IndexTensor<'l> = ScatterIndexTensor<Tensor<i32, IdxAxes, B>>;
 }
 
@@ -101,7 +101,7 @@ impl<IdxChip: M, Domain: M, B: Backend> ScatterStage<B> for WithByteOffsets<IdxC
     type IndexTensor<'l> = ScatterIndexTensor<DramTensorView<'l, i32, IdxChip, Domain, B>>;
 }
 
-impl<IdxAxes: M, Domain: M, B: Backend> IndexedScatter<B> for WithPositions<IdxAxes, Domain> {
+impl<IdxAxes: M, Domain: M, B: Backend> IndexedScatter<B> for WithSpmIndex<IdxAxes, Domain> {
     type Domain = Domain;
 }
 
@@ -109,24 +109,12 @@ impl<IdxChip: M, Domain: M, B: Backend> IndexedScatter<B> for WithByteOffsets<Id
     type Domain = Domain;
 }
 
-/// The index tensor carried by a scatter plan, with the unit its values count in.
+/// The index tensor carried by a scatter plan, with where it sits.
 #[derive(Debug)]
 pub struct ScatterIndexTensor<Source> {
     tensor: Source,
-    unit: IndexUnit,
-    /// The index domain, checked against the declaration.
-    domain: Mapping,
-}
-
-/// Returns the index domain, checking it against `Domain`.
-fn declared_domain<Domain: M>(index: IndexMapping<'_>) -> Mapping {
-    let domain = index.domain().unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(
-        domain,
-        Domain::to_value().normalize(),
-        "scatter domain must be the one the index carries"
-    );
-    domain
+    /// Where the index sits and what its entries count.
+    placement: IndexPlacement,
 }
 
 impl<D: MaterializableScalar, Chip: M, DstElement: M, B: Backend> DramTensor<D, Chip, DstElement, B> {
@@ -179,7 +167,6 @@ where
     ) where
         D: MaterializableScalar,
     {
-        let domain = self.index.domain.clone();
         let declared_payload = Payload::to_value();
         validate_scatter_updates(
             DmPlacement {
@@ -188,15 +175,16 @@ where
                 element: &Element::to_value(),
             },
             &declared_payload,
-            &domain,
+            &self.index.placement,
         )
         .unwrap_or_else(|error| panic!("{error}"));
 
+        let unit = index_unit(&self.index.placement, indexed_axis_stride::<D>(&self.payload));
         let updates = updates.inner.read();
         let index = self.index.tensor.read(dma);
         self.destination.write(dma, |mut destination| {
             let mut output = destination.read();
-            updates.scatter::<Domain, IndexedAxis, _, _>(&mut output, &index, &Chip::to_value(), self.index.unit);
+            updates.scatter::<Domain, IndexedAxis, _, _>(&mut output, &index, &Chip::to_value(), unit);
             destination.transpose(output.view(), false);
         });
     }
@@ -204,7 +192,7 @@ where
 
 /// Adds SPM positions to a scatter, inferring placement from the index tensor.
 #[doc(hidden)]
-pub trait ScatterPositions<
+pub trait ScatterSpmPositions<
     'd,
     'i,
     D: Scalar,
@@ -220,9 +208,9 @@ pub trait ScatterPositions<
 >
 {
     /// Supplies unscaled positions over `Domain`: the named cluster axes followed by the list.
-    /// Broadcast or padded single-copy clusters share one list and do not join `Domain`.
-    #[furiosa_opt::primitive = "ScatterPlan::by_positions"]
-    fn by_positions<Domain: M>(
+    /// A cluster placement holding one copy, broadcast or padded, does not join `Domain`.
+    #[furiosa_opt::primitive = "ScatterPlan::by_spm_positions"]
+    fn by_spm_positions<Domain: M>(
         self,
         indices: &'i SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
     ) -> ScatterPlan<
@@ -232,7 +220,7 @@ pub trait ScatterPositions<
         DstElement,
         IndexedAxis,
         Payload,
-        WithPositions<Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, Domain>,
+        WithSpmIndex<Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, Domain>,
         B,
     >;
 }
@@ -250,11 +238,11 @@ impl<
     IdxPe: M,
     IdxElement: M,
     B: Backend,
-> ScatterPositions<'d, 'i, D, Chip, DstElement, IndexedAxis, Payload, IdxChip, IdxCluster, IdxPe, IdxElement, B>
+> ScatterSpmPositions<'d, 'i, D, Chip, DstElement, IndexedAxis, Payload, IdxChip, IdxCluster, IdxPe, IdxElement, B>
     for ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Begin, B>
 {
-    #[furiosa_opt::primitive = "ScatterPlan::by_positions"]
-    fn by_positions<Domain: M>(
+    #[furiosa_opt::primitive = "ScatterPlan::by_spm_positions"]
+    fn by_spm_positions<Domain: M>(
         self,
         indices: &'i SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
     ) -> ScatterPlan<
@@ -264,33 +252,21 @@ impl<
         DstElement,
         IndexedAxis,
         Payload,
-        WithPositions<Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, Domain>,
+        WithSpmIndex<Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, Domain>,
         B,
     > {
-        validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
-        validate_spm_indirect_index(&IdxPe::to_value()).unwrap_or_else(|error| panic!("{error}"));
-        let (cluster, pe, element) = (IdxCluster::to_value(), IdxPe::to_value(), IdxElement::to_value());
-        let domain = declared_domain::<Domain>(IndexMapping::SpmPositions(SpmPlacement {
-            cluster: &cluster,
-            pe: &pe,
-            element: &element,
-        }));
         ScatterPlan {
             destination: self.destination,
             payload: self.payload,
-            index: ScatterIndexTensor {
-                tensor: indices.inner.clone(),
-                unit: IndexUnit::Positions,
-                domain,
-            },
+            index: spm_index::<Chip, _, _, _, _, Domain, _>(indices, IndexPlacement::SpmPositions),
             _marker: PhantomData,
         }
     }
 }
 
-/// Adds byte offsets to a scatter, inferring the index tensor's chip mapping.
+/// Adds byte offsets held in DRAM to a scatter.
 #[doc(hidden)]
-pub trait ScatterByteOffsets<
+pub trait ScatterDramByteOffsets<
     'd,
     'i: 'd,
     D: Scalar,
@@ -304,33 +280,104 @@ pub trait ScatterByteOffsets<
 {
     /// Supplies byte offsets into the destination, with `Domain` inferred from the index mapping.
     /// The index chip mapping must match the destination's or broadcast across it.
-    #[furiosa_opt::primitive = "ScatterPlan::by_byte_offsets"]
-    fn by_byte_offsets<Domain: M>(
+    #[furiosa_opt::primitive = "ScatterPlan::by_dram_byte_offsets"]
+    fn by_dram_byte_offsets<Domain: M>(
         self,
         offsets: DramTensorView<'i, i32, IdxChip, Domain, B>,
     ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, WithByteOffsets<IdxChip, Domain>, B>;
 }
 
 impl<'d, 'i: 'd, D: Scalar, Chip: M, DstElement: M, IndexedAxis: M, Payload: M, IdxChip: M, B: Backend>
-    ScatterByteOffsets<'d, 'i, D, Chip, DstElement, IndexedAxis, Payload, IdxChip, B>
+    ScatterDramByteOffsets<'d, 'i, D, Chip, DstElement, IndexedAxis, Payload, IdxChip, B>
     for ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Begin, B>
 {
-    #[furiosa_opt::primitive = "ScatterPlan::by_byte_offsets"]
-    fn by_byte_offsets<Domain: M>(
+    #[furiosa_opt::primitive = "ScatterPlan::by_dram_byte_offsets"]
+    fn by_dram_byte_offsets<Domain: M>(
         self,
         offsets: DramTensorView<'i, i32, IdxChip, Domain, B>,
     ) -> ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, WithByteOffsets<IdxChip, Domain>, B> {
         validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
-        let unit = IndexUnit::Bytes(indexed_axis_stride::<D>(&self.payload));
-        let domain = declared_domain::<Domain>(IndexMapping::ByteOffsets(&Domain::to_value()));
         ScatterPlan {
             destination: self.destination,
             payload: self.payload,
             index: ScatterIndexTensor {
                 tensor: offsets,
-                unit,
-                domain,
+                placement: index_over::<Domain>(IndexPlacement::DramByteOffsets(Domain::to_value())),
             },
+            _marker: PhantomData,
+        }
+    }
+}
+
+/// Adds byte offsets held in SPM to a scatter.
+#[doc(hidden)]
+pub trait ScatterSpmByteOffsets<
+    'd,
+    'i,
+    D: Scalar,
+    Chip: M,
+    DstElement: M,
+    IndexedAxis: M,
+    Payload: M,
+    IdxChip: M,
+    IdxCluster: M,
+    IdxPe: M,
+    IdxElement: M,
+    B: Backend,
+>
+{
+    /// Supplies byte offsets into the destination over `Domain`: the named cluster and PE axes
+    /// followed by the list.
+    #[furiosa_opt::primitive = "ScatterPlan::by_spm_byte_offsets"]
+    fn by_spm_byte_offsets<Domain: M>(
+        self,
+        offsets: &'i SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    ) -> ScatterPlan<
+        'd,
+        D,
+        Chip,
+        DstElement,
+        IndexedAxis,
+        Payload,
+        WithSpmIndex<Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, Domain>,
+        B,
+    >;
+}
+
+impl<
+    'd,
+    'i,
+    D: Scalar,
+    Chip: M,
+    DstElement: M,
+    IndexedAxis: M,
+    Payload: M,
+    IdxChip: M,
+    IdxCluster: M,
+    IdxPe: M,
+    IdxElement: M,
+    B: Backend,
+> ScatterSpmByteOffsets<'d, 'i, D, Chip, DstElement, IndexedAxis, Payload, IdxChip, IdxCluster, IdxPe, IdxElement, B>
+    for ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Begin, B>
+{
+    #[furiosa_opt::primitive = "ScatterPlan::by_spm_byte_offsets"]
+    fn by_spm_byte_offsets<Domain: M>(
+        self,
+        offsets: &'i SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    ) -> ScatterPlan<
+        'd,
+        D,
+        Chip,
+        DstElement,
+        IndexedAxis,
+        Payload,
+        WithSpmIndex<Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, Domain>,
+        B,
+    > {
+        ScatterPlan {
+            destination: self.destination,
+            payload: self.payload,
+            index: spm_index::<Chip, _, _, _, _, Domain, _>(offsets, IndexPlacement::SpmByteOffsets),
             _marker: PhantomData,
         }
     }
@@ -342,6 +389,18 @@ fn indexed_axis_stride<D: Scalar>(payload: &ScatterPayload) -> NonZeroUsize {
         .indexed_axis_stride_bytes(D::BITS)
         .unwrap_or_else(|error| panic!("{error}"));
     NonZeroUsize::new(stride).expect("a destination stride spans at least one byte")
+}
+
+/// An SPM index over `Domain`, of the kind `kind` names, for a destination on `Chip`.
+fn spm_index<Chip: M, IdxChip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M, B: Backend>(
+    indices: &SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    kind: fn(SpmPlacement) -> IndexPlacement,
+) -> ScatterIndexTensor<Tensor<i32, Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, B>> {
+    let placement = spm_placement::<Chip, IdxChip, IdxCluster, IdxPe, IdxElement>();
+    ScatterIndexTensor {
+        tensor: indices.inner.clone(),
+        placement: index_over::<Domain>(kind(placement)),
+    }
 }
 
 #[cfg(test)]
@@ -367,7 +426,9 @@ mod tests {
         let mut alias =
             DramTensor::<i32, m![1], m![K], Cpu>::try_from(crate::DramBuffer(index.buffer.alias(..).unwrap())).unwrap();
         let updates = DmTensor::<i32, m![1], m![1], m![K / 2], m![K % 2, V], Cpu>::from_parts(Tensor::from_vec(0..256));
-        let plan = table.scatter::<m![W], m![V]>().by_byte_offsets::<m![K]>(index.view());
+        let plan = table
+            .scatter::<m![W], m![V]>()
+            .by_dram_byte_offsets::<m![K]>(index.view());
         alias.store(&device.tdma, &Tensor::from_vec((1..=128).map(|row| row * 8)));
 
         plan.from_dm(&mut device.tdma, updates);

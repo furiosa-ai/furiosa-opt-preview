@@ -757,10 +757,38 @@ Each row lists the operands in the order the chain takes them, starting at the D
 | Gather | table `[I,P]`, index `[D]`, result `[D,P]` | `result[d, p] = table[position[d], p]`, `position[d]` in `0..I::SIZE` |
 | Scatter | destination `[I,P]`, index `[D]`, updates `[D,P]` | `destination[position[d], p] = updates[d, p]`, `position[d]` in `0..I::SIZE` |
 
-`by_positions` takes that position directly from an SPM index.
-`by_byte_offsets` takes a DRAM index whose value is the position multiplied by the byte stride of `I`.
+`by_spm_positions` takes that position directly from an SPM index.
+`by_dram_byte_offsets` takes a DRAM index whose value is the position multiplied by the byte stride of `I`.
+`by_spm_byte_offsets` takes the same value from an SPM index.
 That offset is relative to the table or destination DRAM view's base, and must be a whole multiple of the stride.
 For `[I,P]` with `bf16` elements and `P = 128`, the stride is 256 bytes, so position 3 is byte offset 768.
+The DM operand is a gather's result or a scatter's updates.
+A DM PE is a PE whose slices hold the DM operand.
+An index PE is a PE whose scratchpad holds entries of an SPM index.
+Each DM PE's DMA reads its share of the index.
+The share is the entries for the DM operand on that PE's slices.
+Each share must sit whole on one index PE of the same cluster.
+Take `D = 512` and the DM operand on `Slice = m![D / 2]`.
+A cluster's 256 slices sit on 4 PEs, 64 slices each, so each DM PE's share is 128 entries:
+
+| DM PE | Slices | Share |
+| --- | --- | --- |
+| 0 | 0..64 | `D` in 0..128 |
+| 1 | 64..128 | `D` in 128..256 |
+| 2 | 128..192 | `D` in 256..384 |
+| 3 | 192..256 | `D` in 384..512 |
+
+Each cell below names the index PE that holds the share of the column's DM PE:
+
+| `IdxPe` | `IdxElement` | DM PE 0 | DM PE 1 | DM PE 2 | DM PE 3 | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| `m![1 # 4]` | `m![D]` | index PE 0 | index PE 0 | index PE 0 | index PE 0 | passes |
+| `m![D / 128]` | `m![D % 128]` | index PE 0 | index PE 1 | index PE 2 | index PE 3 | passes |
+| `m![D / 256 # 4]` | `m![D % 256]` | index PE 0 | index PE 0 | index PE 1 | index PE 1 | passes |
+| `m![D % 4]` | `m![D / 4]` | index PEs 0-3 | index PEs 0-3 | index PEs 0-3 | index PEs 0-3 | refused |
+
+Each cluster the DM operand sits on needs its list in that cluster.
+A broadcast cluster gives every cluster the list.
 
 An index is a map `position: D -> I`, and the type parameters name its parts.
 The domain is what it is defined over, `IndexedAxis` is where its values land, and `Payload` rides along a position it does not touch.
@@ -771,10 +799,12 @@ Both chains start at the tensor the index addresses, so the index has its unit b
 
 | Operation | Index source | API chain |
 | --- | --- | --- |
-| Gather | DRAM byte offsets | `gather::<IndexedAxis, Payload>().by_byte_offsets::<Domain>(...).to_dm(...)` |
-| Gather | SPM positions | `gather::<IndexedAxis, Payload>().by_positions::<Domain>(...).to_dm(...)` |
-| Scatter | DRAM byte offsets | `scatter::<IndexedAxis, Payload>().by_byte_offsets::<Domain>(...).from_dm(...)` |
-| Scatter | SPM positions | `scatter::<IndexedAxis, Payload>().by_positions::<Domain>(...).from_dm(...)` |
+| Gather | DRAM byte offsets | `gather::<IndexedAxis, Payload>().by_dram_byte_offsets::<Domain>(...).to_dm(...)` |
+| Gather | SPM byte offsets | `gather::<IndexedAxis, Payload>().by_spm_byte_offsets::<Domain>(...).to_dm(...)` |
+| Gather | SPM positions | `gather::<IndexedAxis, Payload>().by_spm_positions::<Domain>(...).to_dm(...)` |
+| Scatter | DRAM byte offsets | `scatter::<IndexedAxis, Payload>().by_dram_byte_offsets::<Domain>(...).from_dm(...)` |
+| Scatter | SPM byte offsets | `scatter::<IndexedAxis, Payload>().by_spm_byte_offsets::<Domain>(...).from_dm(...)` |
+| Scatter | SPM positions | `scatter::<IndexedAxis, Payload>().by_spm_positions::<Domain>(...).from_dm(...)` |
 
 The following calls cover both operations with both index sources.
 
@@ -791,7 +821,7 @@ fn gather_minimal(
 ) -> DmTensor<bf16, m![1], m![1 # 2], m![D / 2], m![D % 2, P]> {
     table
         .gather::<m![I], m![P]>()
-        .by_byte_offsets::<m![D]>(index.view())
+        .by_dram_byte_offsets::<m![D]>(index.view())
         .to_dm(&mut device.tdma)
 }
 
@@ -806,7 +836,7 @@ fn scatter_minimal(
 
     destination
         .scatter::<m![I], m![P]>()
-        .by_byte_offsets::<m![D]>(index.view())
+        .by_dram_byte_offsets::<m![D]>(index.view())
         .from_dm(&mut device.tdma, updates_dm);
 }
 
@@ -822,7 +852,7 @@ fn gather_spm(
 
     table
         .gather::<m![I], m![P]>()
-        .by_positions::<m![CL, D]>(&index_spm)
+        .by_spm_positions::<m![CL, D]>(&index_spm)
         .to_dm(&mut device.tdma)
 }
 
@@ -841,7 +871,7 @@ fn scatter_spm(
 
     destination
         .scatter::<m![I], m![P]>()
-        .by_positions::<m![D]>(&index_spm)
+        .by_spm_positions::<m![D]>(&index_spm)
         .from_dm(&mut device.tdma, updates_dm);
 }
 
@@ -856,7 +886,7 @@ fn scatter_consecutive_axes(
 
     destination
         .scatter::<m![I, F], m![P]>()
-        .by_byte_offsets::<m![D]>(index.view())
+        .by_dram_byte_offsets::<m![D]>(index.view())
         .from_dm(&mut device.tdma, updates_dm);
 }
 /// The updates carry `D` in two pieces with `F` between them, so the domain `m![D]` is two runs of
@@ -872,7 +902,7 @@ fn scatter_split_domain(
 
     destination
         .scatter::<m![I], m![F, P]>()
-        .by_byte_offsets::<m![D]>(index.view())
+        .by_dram_byte_offsets::<m![D]>(index.view())
         .from_dm(&mut device.tdma, updates_dm);
 }
 
@@ -919,26 +949,28 @@ Neither list may have padding: every domain position holds a value.
 
 The index is a `DramTensorView<i32, Chip, Domain>`, a tile of an index tensor included, which has no `Cluster` or `Slice`.
 Its element mapping is the domain.
-`by_byte_offsets` infers `Domain` from the index and also accepts it as an annotation.
+`by_dram_byte_offsets` infers `Domain` from the index and also accepts it as an annotation.
 The annotation names the index's own type, so it must be spelled the way the index is.
 
 #### A gather's domain, from an SPM index
 
 The index is `SpmTensor<i32, Chip, IdxCluster, IdxPe, IdxElement>`.
-Two of those compose the domain.
 `IdxCluster` contributes its named axes, in front.
-`IdxElement` contributes the list one cluster holds.
-`IdxPe` never contributes, because the list has to sit on PE 0, spelled `m![1 # 4]`.
+`IdxPe` contributes its live PEs next, for byte offsets only.
+`IdxElement` contributes the list one PE holds.
+Positions never take `IdxPe`, because the core scales them on PE 0, spelled `m![1 # 4]`.
 
 No single type carries the result.
-`by_positions::<Domain>` declares it, and the declaration is checked.
+`by_spm_positions::<Domain>` declares it, and the declaration is checked.
 
 `gather_spm` above reads `SpmTensor<i32, m![1], m![CL], m![1 # 4], m![D]>`.
 `IdxCluster = m![CL]` contributes `CL`, `IdxPe = m![1 # 4]` contributes nothing, and `IdxElement = m![D]` contributes the list, so the domain is `m![CL, D]`.
-`IdxCluster = m![2]` or `m![1 # 2]` names no axis; every cluster then holds the same list and the domain is `m![D]`.
+`IdxCluster = m![2]` or `m![1 # 2]` names no axis, so the domain is `m![D]`.
+`m![2]` holds the list in every cluster.
+`m![1 # 2]` holds it in cluster 0 alone, so the DM operand must sit on cluster 0 alone too.
 
 The same domain can come from a different placement.
-`SpmTensor<i32, m![1], m![2], m![1 # 4], m![CL, D]>` broadcasts one list to every cluster and carries `CL` in its element mapping instead, and `by_positions::<m![CL, D]>` is still what names it.
+`SpmTensor<i32, m![1], m![2], m![1 # 4], m![CL, D]>` broadcasts one list to every cluster and carries `CL` in its element mapping instead, and `by_spm_positions::<m![CL, D]>` is still what names it.
 The two differ in where the list sits, not in what the entries key.
 
 #### What a gather's DM output must hold
@@ -993,7 +1025,7 @@ async fn gather_first_five(
     let valid_length = valid_length.to_spm(&mut device.tdma);
     Ok(table
         .gather::<m![I], m![P]>()
-        .by_byte_offsets::<m![D]>(index.view())
+        .by_dram_byte_offsets::<m![D]>(index.view())
         .sparse_prefix(valid_length)
         .to_dm(&mut device.tdma))
 }

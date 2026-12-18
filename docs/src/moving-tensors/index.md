@@ -89,7 +89,7 @@ Do not read a destination before its producing transfer or commit has completed,
   Its `Element` mapping chooses the destination layout and can transpose stream axes during the write.
 * **[DMA](./dma-engine.md)** pairs read and write sequencers for memory-to-memory movement.
   The supported public paths are DRAM to DRAM, DRAM to DM, DM to DRAM, DM to DM, and DM to SPM with SPM to DM.
-  Indirect gather/scatter APIs name their index unit in the call that takes the index: `by_byte_offsets` consumes DRAM-resident byte offsets and `by_positions` consumes positions from an `SpmTensor<i32>`, on both operations.
+  Indirect gather/scatter APIs name their index unit in the call that takes the index: `by_dram_byte_offsets` consumes DRAM-resident byte offsets and `by_spm_positions` consumes positions from an `SpmTensor<i32>`, on both operations.
 
 The Tensor Unit pipeline is therefore:
 

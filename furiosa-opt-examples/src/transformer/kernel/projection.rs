@@ -114,7 +114,7 @@ pub(crate) fn proj_v(
     let result = proj_p(device, input, weight);
     v_cache
         .scatter::<m![T], m![N, 1 # 32, D]>()
-        .by_byte_offsets::<m![1]>(kv_offset.view())
+        .by_dram_byte_offsets::<m![1]>(kv_offset.view())
         .from_dm(&mut device.tdma, result);
 }
 

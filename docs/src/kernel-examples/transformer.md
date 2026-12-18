@@ -142,7 +142,7 @@ cargo furiosa-opt test --test transformer_tests
 
 The tests use seeded small fixtures and compare each supported boundary against host equations.
 They do not require model files or a sampling loop.
-Compile a selected device entry point with `--dump-schedule` to produce schedule data.
+Compile a selected device entry point with `--emit schedule -o schedule.json` to produce schedule data.
 Inspect the result with the [Schedule Viewer](../tools/schedule-viewer.md) and follow the [Scheduling and Tuning](../scheduling/index.md) comparison protocol.
 
 Keep changes disciplined: establish the oracle first, record a baseline schedule, change one mapping, movement, engine, or shape choice, and compare the same artifact.

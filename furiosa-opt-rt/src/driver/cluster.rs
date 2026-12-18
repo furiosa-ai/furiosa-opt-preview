@@ -51,7 +51,7 @@ impl Cluster {
             kind: kernel::WINDOW_DRAM,
             pes: pes.mask(),
             base: rngd::DEVICE_MEMORY.start + rngd::DRAM_FIRMWARE,
-            size: rngd::DRAM,
+            size: kernel::dram_size(chip)?,
         };
         // SAFETY: the request reads `window` and writes back only its own result.
         unsafe { kernel::set_window(mgmt.as_raw_fd(), &mut window) }

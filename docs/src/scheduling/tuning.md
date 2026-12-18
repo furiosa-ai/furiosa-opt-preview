@@ -93,7 +93,7 @@ To reproduce the full-unroll trace, compile the example and open its JSON in the
 
 ```bash
 cargo furiosa-opt compile -p furiosa-opt-examples --exact double_buffering::unrolled_kernel::unrolled \
-  --dump-schedule unrolled.json
+  --emit schedule -o unrolled.json
 ```
 
 The numbers in the boxes identify weight groups, and green bands mark measured overlap.

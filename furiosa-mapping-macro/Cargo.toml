@@ -1,6 +1,6 @@
 [package]
 name = "furiosa-mapping-macro"
-version = "0.11.0+g22aea1c4"
+version = "0.11.0+g5823dc5d"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/furiosa-ai/furiosa-opt-preview"

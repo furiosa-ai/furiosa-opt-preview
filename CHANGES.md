@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Changed
+
+- `GatherIndexTensor` and `ScatterIndexTensor`, the index a gather or scatter plan carries, are one
+  type, `IndexTensor`.
+
 ## [v0.11.0]
 
 ### Fixed
@@ -244,8 +249,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the same value across chips and clusters. Runtime `panic!` and `assert!` are not yet supported,
   including the assertion emitted by `clamp`.
 - `slice_tile()` on a DM view compiles for the device: `commit_view` into a mutable Slice tile
-  writes only the tile's slices. Only the constant start index `0` is supported yet; the CPU
-  backend panics on any other.
+  writes only the tile's slices. The start index must be a constant. Past start index 0, DMAs,
+  gathers and scatters read or write the tile where its cells lie, unless the start carries the
+  part of the tile a PE holds into the next PE; the Tensor Unit's reads and commits are refused at
+  visa there.
+- `cluster_tile()` on a DM view compiles for the device at a constant start index; past start index
+  0, only DMAs, gathers and scatters read or write the tile. `chip_tile()` on a DRAM view past chip
+  0 compiles when only DMAs between DRAM views read or write the tile. A Tensor Unit commit into a
+  DM view's `cluster_tile()` or `chip_tile()` is refused at any start index: a commit writes every
+  cluster and chip, including those the tile leaves out.
 - `device.pdma.to_host(pairs)` copies a batch of DRAM slices into host bytes in one runtime read, on
   the terms of `to_dram(pairs)`; `HostBufferSliceMut::split_at` divides one host buffer among its
   pairs.

@@ -1,12 +1,13 @@
 [package]
 name = "furiosa-opt-common-ir"
-version = "0.11.0+g1bd8a809"
+version = "0.11.0+gdef7c23b"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/furiosa-ai/furiosa-opt-preview"
 description = "Common IR that furiosa-opt-std and the translator share."
 
 [dependencies]
+furiosa-mapping = { path = "../furiosa-mapping", version = "0.11" }
 furiosa-opt-macro = { path = "../furiosa-opt-macro", version = "0.11" }
 serde = { workspace = true }
 serde-lite = { workspace = true }

@@ -45,6 +45,8 @@ impl<
 
     /// Commits to a mutable DM view, skipping its `Bottom` slices.
     /// Panics when a slice would move or an undefined stream slice would reach a defined one.
+    /// On the device, a view with a `Bottom` chip or cluster does not compile yet: a commit writes
+    /// every chip and cluster.
     #[primitive(TuTensor::commit_view)]
     pub fn commit_view<DstSlice: M, Element: M>(
         self,

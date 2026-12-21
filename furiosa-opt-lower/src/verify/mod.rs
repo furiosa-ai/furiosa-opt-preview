@@ -51,8 +51,8 @@ pub use gather::{
     validate_gather_payload,
 };
 pub use indirect::{
-    DmPlacement, IndexChipError, IndexDomainError, IndexPaddingError, IndexPlacement, SpmIndexSourceError,
-    SpmPlacement, SpmPositionsPeError, validate_index_chip,
+    IndexChipError, IndexDomainError, IndexKind, IndexMapping, IndexPaddingError, SpmIndexKind, SpmIndexMappingExt,
+    SpmIndexSourceError, SpmPositionsPeError, validate_index_chip,
 };
 pub use scatter::{
     ScatterPayload, ScatterValidationError, scatter_payload, validate_scatter_payload, validate_scatter_updates,

@@ -362,6 +362,10 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> DramTensorView<'l, D
     }
 
     /// Creates immutable views by splitting along a tile expression over Chip.
+    ///
+    /// On the device, a DMA into another DRAM view reads a window past start 0 where its cells lie,
+    /// without a copy. Any other read of such a window does not compile yet, nor does a run-time
+    /// `start`.
     #[primitive(DramTensorView::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(
         &self,
@@ -532,6 +536,10 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> DramTensorViewMut<'l
     }
 
     /// Creates mutable views by splitting along a tile expression over Chip.
+    ///
+    /// On the device, DMAs between DRAM views read and write a window past start 0 where its cells
+    /// lie, without a copy. Any other use of such a window does not compile yet, nor does a
+    /// run-time `start`.
     #[primitive(DramTensorViewMut::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(
         self,

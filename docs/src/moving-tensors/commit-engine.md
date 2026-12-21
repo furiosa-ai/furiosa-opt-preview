@@ -110,6 +110,7 @@ The stream from `source` holds a value in all 64 slices, while the mutable tile 
 The commit drops the stream values that land on `#{!}` padding, so the destination may hold fewer valid slices than the stream.
 The compiler derives a slice bitmap from that padding, one bit per slice, and the commit skips the slices whose bit is off.
 Destination `#` padding is written with don't-care values; only `#{!}` padding is skipped.
+The bitmap covers slices only: on the device, a commit writes every chip and cluster, so a commit into a view whose Chip or Cluster mapping has `#{!}` padding, such as a `cluster_tile()` window, does not compile.
 
 For a stream `Slice` placement `m![A, B, C]` with `C = 8`, the following destination forms are supported:
 
@@ -156,15 +157,15 @@ fn untiled_destination<'l>(
 }
 ```
 
-`slice_tile()` currently supports only the constant start index `0`.
-A start index moves the window along the tiled axis: `m![A = 2 #{!} 8]` at start index 1 writes the slices with `1 <= A < 3`.
-A nonzero or runtime start index is not implemented yet.
-Until then the compiler reports it as unsupported, and the CPU backend panics on a nonzero one.
+`slice_tile()` takes a constant start index.
+A start index moves the window along the tiled axis: `m![A = 2 #{!} 8]` at start index 1 covers the slices with `1 <= A < 3`.
+A window at a nonzero start index lies past where its mapping places it, where only a DMA, gather or scatter reads or writes it yet: a commit into it does not compile yet.
+A runtime start index is not implemented yet.
 
 ```rust,ignore
 axes![A = 8, B = 8, P = 8];
 fn windows<'l>(source: DmTensorView<'l, i32, m![1], m![1], m![A, B], m![P]>, start: usize) {
-    source.slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(1);     // Unsupported: nonzero start index.
+    source.slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(1);     // A nonzero start index: DMAs, gathers and scatters only.
     source.slice_tile::<m![B / 4], 1, m![A, B % 4 # 8]>(start); // Unsupported: runtime start index.
 }
 ```

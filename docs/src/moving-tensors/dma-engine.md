@@ -206,6 +206,11 @@ Violations cause correctness errors or hardware exceptions, not just performance
 
 - **Packet size**: The maximum packet size is 4,096 bytes, set by the AXI protocol constraint that transactions cannot exceed 256 beats × 16-byte data width.
 
+- **Tiles past start index 0**: A DMA, gather, or scatter reads or writes a `slice_tile()` or `cluster_tile()` window past start index 0 where its cells lie, without a copy, and a DMA between DRAM views does the same for a DRAM `chip_tile()` window.
+  A start that carries the part of a window one PE holds into the next PE does not compile yet: `m![A = 2 #{!} 8, B]` at start index 1 with `B = 32` and 64-slice PEs moves the window by 32 slices, half a PE.
+  A start that keeps each PE's part within that PE, or moves the window by whole PEs, compiles.
+  A runtime start index does not compile yet.
+
 ## Optimizations
 
 Three factors determine DMA throughput: memory bandwidth, channel and DMN interleaving, and startup latency with packet splitting.

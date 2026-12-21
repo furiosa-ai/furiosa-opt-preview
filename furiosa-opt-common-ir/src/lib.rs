@@ -7,9 +7,9 @@
 // is defined, so it is registered here as well as in `furiosa-opt-std`.
 #![register_tool(furiosa_opt)]
 
-//! The VE vocabulary the eDSL and the compiler IR both speak: the tag-stage comparison, the guard
-//! types, the slot layout and the packet bitmap a bitmap filter keeps, so the compiler side can name
-//! them without depending on the eDSL's standard library.
+//! The vocabulary the eDSL and the compiler IR both speak: the tag-stage comparison, the guard
+//! types, the slot layout, the packet bitmap a bitmap filter keeps and each memory kind's tensor
+//! mapping, so the compiler side can name them without depending on the eDSL's standard library.
 //!
 //! Only the vocabulary. Each side's own payloads stay where they are used.
 
@@ -19,8 +19,10 @@ use furiosa_opt_macro::primitive;
 use serde::{Deserialize, Serialize};
 
 mod collect_bitmap;
+mod tensor_mapping;
 
 pub use collect_bitmap::CollectBitmap;
+pub use tensor_mapping::{DmMapping, DramMapping, SpmMapping, TrfMapping, VrfMapping};
 
 /// One of the two groups Filter and pair mode split elements into: bit 3 of the tag.
 ///

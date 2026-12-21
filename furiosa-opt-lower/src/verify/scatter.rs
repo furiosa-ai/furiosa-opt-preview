@@ -1,8 +1,9 @@
 use furiosa_mapping::{FindAxisError, Mapping, MappingExt, SequencerError, SequencerMode, sequence};
 
+use furiosa_opt_common_ir::DmMapping;
+
 use super::indirect::{
-    DmPlacement, IndexDomainError, IndexPlacement, SpmIndexSourceError, ensure_each_dm_pe_can_read_its_share,
-    holds_one_copy,
+    IndexDomainError, IndexMapping, SpmIndexSourceError, ensure_each_dm_pe_can_read_its_share, holds_one_copy,
 };
 
 /// What one index entry writes into a destination, and the stride an offset counts in.
@@ -70,12 +71,13 @@ pub enum ScatterValidationError {
 /// domain may be split around a payload axis, or spread across the cluster, slice and element
 /// mappings.
 pub fn validate_scatter_updates(
-    updates: DmPlacement<'_>,
+    updates: &DmMapping,
     payload: &Mapping,
-    index: &IndexPlacement,
+    index: IndexMapping<'_>,
 ) -> Result<(), ScatterValidationError> {
     let domain = index.domain()?;
-    let updates_mapping = updates.to_mapping();
+    // Each chip scatters its own updates, so they are placed within one chip.
+    let updates_mapping = Mapping::pairs([updates.cluster.clone(), updates.slice.clone(), updates.element.clone()]);
     let stream = payload.clone().pair(domain.clone()).normalize();
     sequence(&[&updates_mapping], &[&stream], SequencerMode::Read).map_err(|error| {
         ScatterValidationError::UpdatesUnplaceable {
@@ -142,6 +144,7 @@ mod tests {
     use furiosa_mapping::*;
 
     use super::*;
+    use furiosa_opt_common_ir::DramMapping;
 
     axes![K = 4, A = 2, C = 8, D = 3, E = 2];
 
@@ -221,12 +224,17 @@ mod tests {
 
     fn updates_hold(updates: &Mapping, payload: &Mapping, domain: &Mapping) -> Result<(), ScatterValidationError> {
         let whole = <m![1]>::to_value();
-        let placement = DmPlacement {
-            cluster: &whole,
-            slice: &whole,
-            element: updates,
+        let updates = DmMapping {
+            chip: whole.clone(),
+            cluster: whole.clone(),
+            slice: whole.clone(),
+            element: updates.clone(),
         };
-        validate_scatter_updates(placement, payload, &IndexPlacement::DramByteOffsets(domain.clone()))
+        let index = DramMapping {
+            chip: whole,
+            element: domain.clone(),
+        };
+        validate_scatter_updates(&updates, payload, IndexMapping::DramByteOffsets(&index))
     }
 
     /// The sequencer places the domain and the payload, so neither has to be one consecutive region.

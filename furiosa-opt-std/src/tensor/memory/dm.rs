@@ -11,7 +11,7 @@ use crate::context::*;
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
-use crate::tensor::view::{TensorView, TensorViewMut, Tiled, assert_slice_tile_starts_at_zero, assert_tile};
+use crate::tensor::view::{TensorView, TensorViewMut, Tiled, assert_tile};
 
 /// Tensor stored in data memory.
 #[primitive(DmTensor)]
@@ -296,6 +296,8 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     pub type Mapping = m![{ Chip }, { Cluster }, { Slice }, { Element }];
 
     /// Creates immutable views by splitting along a tile expression over Chip.
+    ///
+    /// On the device, a window past start 0 or at a run-time `start` does not compile yet.
     #[primitive(DmTensorView::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(
         &self,
@@ -327,6 +329,10 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     }
 
     /// Creates immutable views by splitting along a tile expression over Cluster.
+    ///
+    /// On the device, DMAs and scatters read a window past start 0 where its cells lie, without a
+    /// copy. Any other read of such a window, such as by the Tensor Unit, does not compile yet, nor
+    /// does a run-time `start`.
     #[primitive(DmTensorView::cluster_tile)]
     pub fn cluster_tile<Index: M, const LEN: usize, Cluster2: M>(
         &self,
@@ -349,7 +355,11 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     }
 
     /// Creates immutable views by splitting along a tile expression over Slice.
-    /// Panics unless `start` is 0: a window that starts at another slice is not supported yet.
+    ///
+    /// On the device, DMAs and scatters read a window past start 0 where its cells lie, without a
+    /// copy, unless the start carries the part of the window a PE holds into the next PE
+    /// (see the DMA Engine chapter of the guide). Any other read of such a window, such as by the
+    /// Tensor Unit, does not compile yet, nor does a run-time `start`.
     #[primitive(DmTensorView::slice_tile)]
     pub fn slice_tile<Index: M, const LEN: usize, Slice2: M>(
         &self,
@@ -358,7 +368,6 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         let start = start.into_usize();
         constraints::assert_dm_to_dm_dimension_preserved::<Chip, Chip, Cluster, Cluster, Slice, Slice2>();
         assert_tile::<Index, Slice, Slice2, LEN>(PaddingKind::Top);
-        assert_slice_tile_starts_at_zero(start);
         let inner = self.inner.retile::<Index, _>(start, LEN);
         DmTensorView { inner }
     }
@@ -455,6 +464,10 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     }
 
     /// Creates mutable views by splitting along a tile expression over Chip.
+    ///
+    /// On the device, a window past start 0 or at a run-time `start` does not compile yet, nor does
+    /// a Tensor Unit commit into a window at start 0: a commit writes every chip, including those
+    /// the window leaves out.
     #[primitive(DmTensorViewMut::chip_tile)]
     pub fn chip_tile<Index: M, const LEN: usize, Chip2: M>(
         self,
@@ -477,6 +490,11 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     }
 
     /// Creates mutable views by splitting along a tile expression over Cluster.
+    ///
+    /// On the device, DMAs, gathers and scatters read and write a window past start 0 where its
+    /// cells lie, without a copy; a run-time `start` does not compile yet. A Tensor Unit commit
+    /// into the window does not compile yet at any start: a commit writes every cluster, including
+    /// those the window leaves out.
     #[primitive(DmTensorViewMut::cluster_tile)]
     pub fn cluster_tile<Index: M, const LEN: usize, Cluster2: M>(
         self,
@@ -499,7 +517,11 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     }
 
     /// Creates mutable views by splitting along a tile expression over Slice.
-    /// Panics unless `start` is 0: a window that starts at another slice is not supported yet.
+    ///
+    /// On the device, DMAs, gathers and scatters read and write a window past start 0 where its
+    /// cells lie, without a copy, unless the start carries the part of the window a PE holds into
+    /// the next PE (see the DMA Engine chapter of the guide). Any other use of such a window, such
+    /// as a Tensor Unit commit, does not compile yet, nor does a run-time `start`.
     #[primitive(DmTensorViewMut::slice_tile)]
     pub fn slice_tile<Index: M, const LEN: usize, Slice2: M>(
         self,
@@ -508,7 +530,6 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         let start = start.into_usize();
         constraints::assert_dm_to_dm_dimension_preserved::<Chip, Chip, Cluster, Cluster, Slice, Slice2>();
         assert_tile::<Index, Slice, Slice2, LEN>(PaddingKind::Bottom);
-        assert_slice_tile_starts_at_zero(start);
         let inner = self.inner.retile::<Index, _>(start, LEN);
         DmTensorViewMut { inner }
     }

@@ -2,8 +2,10 @@
 
 use furiosa_mapping::{FindAxisError, Mapping, MappingExt, SequencerError, SequencerMode, sequence};
 
+use furiosa_opt_common_ir::DmMapping;
+
 use super::indirect::{
-    DmPlacement, IndexDomainError, IndexPlacement, SpmIndexSourceError, ensure_each_dm_pe_can_read_its_share,
+    IndexDomainError, IndexMapping, SpmIndexSourceError, ensure_each_dm_pe_can_read_its_share, on_the_same_chips,
 };
 
 /// What one index entry reads out of a table, and the stride an offset counts in.
@@ -57,6 +59,11 @@ pub enum GatherValidationError {
         output: Box<Mapping>,
         error: Box<SequencerError>,
     },
+    #[error(
+        "gather output chip mapping {output} must either be broadcast or match the table's {table}; \
+         there is no inter-chip indirect DMA, so a chip gathers only from its own table"
+    )]
+    OutputChip { output: Box<Mapping>, table: Box<Mapping> },
     #[error(transparent)]
     IndexDomain(#[from] IndexDomainError),
     #[error(transparent)]
@@ -108,15 +115,25 @@ pub fn validate_gather_payload(
     Ok(derived)
 }
 
-/// Checks that the output holds the payload once per entry of the index's domain, and that each
-/// DM PE reads its share of an SPM index from its own cluster.
+/// Checks that the output sits on the table's chips and, within each chip, holds the payload once
+/// per entry of the index's domain, and that each DM PE reads its share of an SPM index from its
+/// own cluster.
 pub fn validate_gather_output(
+    table_chip: &Mapping,
     payload: &Mapping,
-    index: &IndexPlacement,
-    output: DmPlacement<'_>,
+    index: IndexMapping<'_>,
+    output: &DmMapping,
 ) -> Result<(), GatherValidationError> {
+    // Each chip gathers from its own table into its own output, so the placement below ignores the
+    // chip axis once the output's chips match the table's.
+    if !on_the_same_chips(&output.chip, table_chip) {
+        return Err(GatherValidationError::OutputChip {
+            output: Box::new(output.chip.clone()),
+            table: Box::new(table_chip.clone()),
+        });
+    }
     let domain = index.domain()?;
-    let output_mapping = output.to_mapping();
+    let output_mapping = Mapping::pairs([output.cluster.clone(), output.slice.clone(), output.element.clone()]);
     let stream = payload.clone().pair(domain.clone()).normalize();
     sequence(&[&output_mapping], &[&stream], SequencerMode::Write).map_err(|error| {
         GatherValidationError::OutputPlacement {
@@ -139,6 +156,7 @@ impl GatherPayload {
 #[cfg(test)]
 mod tests {
     use furiosa_mapping::*;
+    use furiosa_opt_common_ir::DramMapping;
 
     use super::*;
 
@@ -236,12 +254,17 @@ mod tests {
     #[test]
     fn gather_output_accepts_a_permutation() {
         validate_gather_output(
+            &<m![1]>::to_value(),
             &<m![D]>::to_value(),
-            &IndexPlacement::DramByteOffsets(<m![V0, V1]>::to_value()),
-            DmPlacement {
-                cluster: &<m![V1]>::to_value(),
-                slice: &<m![V0]>::to_value(),
-                element: &<m![D]>::to_value(),
+            IndexMapping::DramByteOffsets(&DramMapping {
+                chip: <m![1]>::to_value(),
+                element: <m![V0, V1]>::to_value(),
+            }),
+            &DmMapping {
+                chip: <m![1]>::to_value(),
+                cluster: <m![V1]>::to_value(),
+                slice: <m![V0]>::to_value(),
+                element: <m![D]>::to_value(),
             },
         )
         .unwrap();
@@ -251,12 +274,17 @@ mod tests {
     fn gather_output_rejects_a_mapping_that_drops_a_domain_axis() {
         assert!(matches!(
             validate_gather_output(
+                &<m![1]>::to_value(),
                 &<m![D]>::to_value(),
-                &IndexPlacement::DramByteOffsets(<m![V0, V1]>::to_value()),
-                DmPlacement {
-                    cluster: &<m![1]>::to_value(),
-                    slice: &<m![V0]>::to_value(),
-                    element: &<m![D]>::to_value(),
+                IndexMapping::DramByteOffsets(&DramMapping {
+                    chip: <m![1]>::to_value(),
+                    element: <m![V0, V1]>::to_value(),
+                }),
+                &DmMapping {
+                    chip: <m![1]>::to_value(),
+                    cluster: <m![1]>::to_value(),
+                    slice: <m![V0]>::to_value(),
+                    element: <m![D]>::to_value(),
                 },
             ),
             Err(GatherValidationError::OutputPlacement { .. }),

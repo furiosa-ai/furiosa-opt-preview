@@ -1,34 +1,37 @@
 //! Where an indirect operation's tensors sit, and what its index may be.
 
 use furiosa_mapping::{Mapping, MappingExt, SequencerError, SequencerMode, sequence};
+use furiosa_opt_common_ir::{DmMapping, DramMapping, SpmMapping};
 
 use super::spm::only_position_zero_is_live;
 
-/// Cluster, PE, and element placement of an SPM tensor, outermost first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpmPlacement {
-    pub cluster: Mapping,
-    pub pe: Mapping,
-    pub element: Mapping,
+/// What an indirect index holds and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexKind {
+    /// Byte offsets held in a DRAM tensor.
+    DramByteOffsets,
+    /// An index held in an SPM tensor.
+    Spm(SpmIndexKind),
 }
 
-/// Where a data-memory tensor's positions sit, outermost first.
+/// What an SPM index's entries count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpmIndexKind {
+    /// Unscaled positions, which the core reads from PE 0 and scales.
+    Positions,
+    /// Byte offsets, which may share the list across PEs.
+    ByteOffsets,
+}
+
+/// An indirect index's tensor mapping, by what it holds; the domain its entries key follows from it.
 #[derive(Debug, Clone, Copy)]
-pub struct DmPlacement<'a> {
-    pub cluster: &'a Mapping,
-    pub slice: &'a Mapping,
-    pub element: &'a Mapping,
-}
-
-/// Where an indirect index sits and what its entries count; the domain they key follows from it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IndexPlacement {
-    /// Byte offsets held in a DRAM tensor, by its element mapping.
-    DramByteOffsets(Mapping),
+pub enum IndexMapping<'a> {
+    /// Byte offsets held in a DRAM tensor, whose element mapping is the list.
+    DramByteOffsets(&'a DramMapping),
     /// Unscaled positions held in an SPM tensor on PE 0.
-    SpmPositions(SpmPlacement),
+    SpmPositions(&'a SpmMapping),
     /// Byte offsets held in an SPM tensor, which may share the list across PEs.
-    SpmByteOffsets(SpmPlacement),
+    SpmByteOffsets(&'a SpmMapping),
 }
 
 /// Why an index cannot key the domain it is declared over.
@@ -90,7 +93,7 @@ pub enum SpmIndexSourceError {
 /// Checks that the index chip axis matches the data or broadcasts across it.
 pub fn validate_index_chip(index: &Mapping, data: &Mapping) -> Result<(), IndexChipError> {
     // No indirect DMA crosses chips, so each chip reads the list its own chip holds.
-    if index.size() == data.size() && (index.is_broadcast() || index.normalize() == data.normalize()) {
+    if on_the_same_chips(index, data) {
         return Ok(());
     }
     Err(IndexChipError {
@@ -101,24 +104,29 @@ pub fn validate_index_chip(index: &Mapping, data: &Mapping) -> Result<(), IndexC
 
 /// Checks that each DM PE, a PE whose slices hold the values, can read its share of the index.
 pub(super) fn ensure_each_dm_pe_can_read_its_share(
-    index: &IndexPlacement,
-    values: DmPlacement<'_>,
+    index: IndexMapping<'_>,
+    values: &DmMapping,
 ) -> Result<(), SpmIndexSourceError> {
     match index {
-        IndexPlacement::DramByteOffsets(_) => Ok(()),
-        IndexPlacement::SpmPositions(spm) => {
+        IndexMapping::DramByteOffsets(_) => Ok(()),
+        IndexMapping::SpmPositions(spm) => {
             // The core reads positions from PE 0, so every DM PE reads its share from one index PE.
             assert!(
                 only_position_zero_is_live(&spm.pe),
-                "`IndexPlacement::domain` keeps SPM positions on PE 0"
+                "`IndexMapping::domain` keeps SPM positions on PE 0"
             );
             ensure_each_cluster_holds_its_list(spm, values)
         }
-        IndexPlacement::SpmByteOffsets(spm) => {
+        IndexMapping::SpmByteOffsets(spm) => {
             ensure_each_cluster_holds_its_list(spm, values)?;
             ensure_each_dm_pe_reads_from_one_index_pe(spm, values)
         }
     }
+}
+
+/// Whether `chip` spans the chips of the data, either matching them or broadcast across them.
+pub(super) fn on_the_same_chips(chip: &Mapping, data_chip: &Mapping) -> bool {
+    chip.size() == data_chip.size() && (chip.is_broadcast() || chip.normalize() == data_chip.normalize())
 }
 
 /// Whether a placement holds one copy of what it carries rather than a share per position.
@@ -129,13 +137,22 @@ pub(super) fn holds_one_copy(placement: &Mapping) -> bool {
     placement.is_broadcast() || only_position_zero_is_live(placement)
 }
 
-impl IndexPlacement {
+impl<'a> IndexMapping<'a> {
+    /// An SPM index of `kind` over an SPM tensor with `mapping`.
+    pub fn spm(kind: SpmIndexKind, mapping: &'a SpmMapping) -> Self {
+        match kind {
+            SpmIndexKind::Positions => Self::SpmPositions(mapping),
+            SpmIndexKind::ByteOffsets => Self::SpmByteOffsets(mapping),
+        }
+    }
+
     /// The domain the index carries: its list, preceded by the clusters and then, for SPM byte
     /// offsets, the PEs that each hold their own share.
-    pub fn domain(&self) -> Result<Mapping, IndexDomainError> {
+    pub fn domain(self) -> Result<Mapping, IndexDomainError> {
         match self {
             // A DRAM index is its list.
-            Self::DramByteOffsets(list) => {
+            Self::DramByteOffsets(index) => {
+                let list = &index.element;
                 ensure_unpadded(list)?;
                 Ok(list.clone().normalize())
             }
@@ -161,36 +178,40 @@ impl IndexPlacement {
     }
 }
 
-impl SpmPlacement {
+/// Reads an [`SpmMapping`] as the layout of an index across clusters and PEs.
+pub trait SpmIndexMappingExt {
     /// Whether every cluster holds the whole index.
     ///
     /// `1 # 2` holds it in cluster 0 alone, so it does not.
-    fn in_every_cluster(&self) -> bool {
-        self.cluster.is_broadcast()
-    }
+    fn in_every_cluster(&self) -> bool;
 
     /// Whether each cluster keeps one list, on PE 0 or on every PE, that any of its PEs can read.
-    pub fn one_list_per_cluster(&self) -> bool {
-        holds_one_copy(&self.pe)
-    }
+    fn one_list_per_cluster(&self) -> bool;
 
     /// The clusters that each hold their own list, or `None` when they hold one copy.
-    fn clusters_with_own_list(&self) -> Option<Mapping> {
-        (!holds_one_copy(&self.cluster)).then(|| self.cluster.clone())
-    }
+    fn clusters_with_own_list(&self) -> Option<Mapping>;
 
     /// The live PEs that each hold their own share, or `None` when a cluster keeps one list.
     ///
     /// PEs past the live ones hold no share, so they add no position.
-    fn pes_with_own_share(&self) -> Option<Mapping> {
-        (!self.one_list_per_cluster()).then(|| self.pe.clone().remove_outermost_padding())
-    }
+    fn pes_with_own_share(&self) -> Option<Mapping>;
 }
 
-impl DmPlacement<'_> {
-    /// The single mapping the three axes form together.
-    pub(super) fn to_mapping(self) -> Mapping {
-        Mapping::pairs([self.cluster.clone(), self.slice.clone(), self.element.clone()])
+impl SpmIndexMappingExt for SpmMapping {
+    fn in_every_cluster(&self) -> bool {
+        self.cluster.is_broadcast()
+    }
+
+    fn one_list_per_cluster(&self) -> bool {
+        holds_one_copy(&self.pe)
+    }
+
+    fn clusters_with_own_list(&self) -> Option<Mapping> {
+        (!holds_one_copy(&self.cluster)).then(|| self.cluster.clone())
+    }
+
+    fn pes_with_own_share(&self) -> Option<Mapping> {
+        (!self.one_list_per_cluster()).then(|| self.pe.clone().remove_outermost_padding())
     }
 }
 
@@ -214,10 +235,7 @@ fn ensure_only_pe_zero_is_live(pe: &Mapping) -> Result<(), SpmPositionsPeError> 
 }
 
 /// Checks that every cluster holding values also holds the entries they need.
-fn ensure_each_cluster_holds_its_list(
-    index: &SpmPlacement,
-    values: DmPlacement<'_>,
-) -> Result<(), SpmIndexSourceError> {
+fn ensure_each_cluster_holds_its_list(index: &SpmMapping, values: &DmMapping) -> Result<(), SpmIndexSourceError> {
     // A DMA reads only its own cluster's SPMs, so the index splits the entries over clusters as the
     // values do, or every cluster holds them all.
     if index.in_every_cluster() || index.cluster.normalize() == values.cluster.normalize() {
@@ -231,8 +249,8 @@ fn ensure_each_cluster_holds_its_list(
 
 /// Checks that each DM PE finds all the entries it needs on one index PE.
 fn ensure_each_dm_pe_reads_from_one_index_pe(
-    index: &SpmPlacement,
-    values: DmPlacement<'_>,
+    index: &SpmMapping,
+    values: &DmMapping,
 ) -> Result<(), SpmIndexSourceError> {
     // One list fill copies a DM PE's share from one index PE's SPM.
     if index.one_list_per_cluster() {
@@ -246,7 +264,8 @@ fn ensure_each_dm_pe_reads_from_one_index_pe(
     );
     let slices_per_pe = slices / pes;
     let dm_pe_stride = slices_per_pe * values.element.size();
-    let layout = values.to_mapping();
+    // Each chip reads its own list, so the values are laid out within one chip.
+    let layout = Mapping::pairs([values.cluster.clone(), values.slice.clone(), values.element.clone()]);
     let config = sequence(&[&index.pe], &[&layout], SequencerMode::Read)?.remove(0);
     // Each entry is a digit of the values: its key is its stride along `layout`, and a nonzero
     // `memory_stride` means it moves the index PE. A DM PE owns `dm_pe_stride` consecutive
@@ -273,12 +292,20 @@ mod tests {
     axes![K = 4, CL = 2, V0 = 2, V1 = 4];
 
     fn spm_domain(cluster: &Mapping, pe: &Mapping, element: &Mapping) -> Mapping {
-        let placement = SpmPlacement {
+        let index = SpmMapping {
+            chip: <m![1]>::to_value(),
             cluster: cluster.clone(),
             pe: pe.clone(),
             element: element.clone(),
         };
-        IndexPlacement::SpmPositions(placement).domain().unwrap()
+        IndexMapping::SpmPositions(&index).domain().unwrap()
+    }
+
+    fn dram_index(element: Mapping) -> DramMapping {
+        DramMapping {
+            chip: <m![1]>::to_value(),
+            element,
+        }
     }
 
     #[test]
@@ -286,13 +313,15 @@ mod tests {
         // The list keeps its own order; rebuilding it from `axes()` would not.
         let list = <m![V0, V1]>::to_value();
         assert_eq!(
-            IndexPlacement::DramByteOffsets(list.clone()).domain().unwrap(),
+            IndexMapping::DramByteOffsets(&dram_index(list.clone()))
+                .domain()
+                .unwrap(),
             list.normalize()
         );
         // Padding leaves cells no entry lives in, so it is refused rather than dropped.
         let padded = <m![1 # 64, V0, V1]>::to_value();
         assert!(matches!(
-            IndexPlacement::DramByteOffsets(padded).domain(),
+            IndexMapping::DramByteOffsets(&dram_index(padded)).domain(),
             Err(IndexDomainError::Padding(_))
         ));
     }
@@ -336,14 +365,21 @@ mod tests {
     /// Checks an SPM byte-offset index against values gathered over the domain it carries.
     fn shares(index: [Mapping; 3], values: [Mapping; 3]) -> Result<(), SpmIndexSourceError> {
         let [cluster, pe, element] = index;
-        let index = IndexPlacement::SpmByteOffsets(SpmPlacement { cluster, pe, element });
-        let [cluster, slice, element] = &values;
-        let values = DmPlacement {
+        let chip = <m![1]>::to_value();
+        let index = SpmMapping {
+            chip: chip.clone(),
+            cluster,
+            pe,
+            element,
+        };
+        let [cluster, slice, element] = values;
+        let values = DmMapping {
+            chip,
             cluster,
             slice,
             element,
         };
-        ensure_each_dm_pe_can_read_its_share(&index, values)
+        ensure_each_dm_pe_can_read_its_share(IndexMapping::SpmByteOffsets(&index), &values)
     }
 
     /// Values whose 256 slices are `m![G / 2]` put rows `G / 128` on each of 4 PEs: a PE may read

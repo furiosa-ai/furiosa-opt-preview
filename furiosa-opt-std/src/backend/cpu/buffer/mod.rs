@@ -200,17 +200,21 @@ mod tests {
         Arc::new(Allocator::new(Topology { chips: 2, pes: 8 }))
     }
 
-    /// Host memory is placed as the device's allocator places it: DRAM in whole 512-byte units,
-    /// and the span a buffer freed between two live ones leaves is not the largest free span.
+    /// Host memory matches the device allocator: small DRAM buffers take 512-byte units, large ones
+    /// align to 4 KiB, and a freed middle span does not enlarge `largest`.
     #[test]
     fn places_memory_as_the_device_allocator() {
         let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
         let usage = || device.memory().usage();
         let free = usage().available;
         let [_first, second, _third] = [(); 3].map(|()| DramBuffer::alloc(&device, 1).unwrap());
-        assert_eq!(free - usage().available, 3 * 512);
+        let before = usage();
+        assert_eq!(free - before.available, 3 * 512);
+        assert_eq!(free - before.largest, 4096);
         drop(second);
-        assert_eq!(usage().available - usage().largest, 512);
+        let after = usage();
+        assert_eq!(after.available - before.available, 512);
+        assert_eq!(after.largest, before.largest);
     }
 
     /// Owners split or aliased from one buffer address and see the same host bytes.

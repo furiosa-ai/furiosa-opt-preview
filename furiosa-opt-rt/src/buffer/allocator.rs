@@ -72,23 +72,25 @@ impl Allocator {
         let full = Error::OutOfMemory { kind, requested };
         let at = match kind {
             Kind::Dram | Kind::DramShared => {
-                let len = requested
-                    .max(1)
-                    .checked_next_multiple_of(DRAM_ALIGNMENT)
-                    .ok_or(full.clone())?;
+                let (len, alignment) = dram_layout(requested).ok_or(full.clone())?;
                 let mut allocator = self.dram();
                 let at = if kind == Kind::DramShared {
-                    allocator
-                        .gaps()
-                        .find(|gap| gap.start.saturating_add(len) <= gap.end.min(self.shared_end))
-                        .map(|gap| gap.start)
+                    allocator.gaps().find_map(|gap| {
+                        let at = gap.start.checked_next_multiple_of(alignment)?;
+                        at.checked_add(len)
+                            .is_some_and(|end| end <= gap.end.min(self.shared_end))
+                            .then_some(at)
+                    })
                 } else {
                     // Chip-local memory leaves the aperture, the only DRAM shared memory can use, to
                     // shared allocations as far as the free spans allow.
-                    allocator.above(self.shared_end, len)
+                    allocator.above(self.shared_end, len, alignment)
                 }
                 .ok_or(full)?;
-                debug_assert!(at.is_multiple_of(DRAM_ALIGNMENT), "peer DMA needs aligned DRAM");
+                debug_assert!(
+                    at.is_multiple_of(alignment),
+                    "DRAM start must satisfy allocation alignment"
+                );
                 allocator.live.insert(at, len);
                 at
             }
@@ -137,7 +139,7 @@ impl Allocator {
 
     /// Free `kind` bytes per chip now: the free spans an allocation of `kind` can take.
     pub fn usage(&self, kind: Kind) -> Usage {
-        let usage = |gaps: &mut dyn Iterator<Item = Range<usize>>| {
+        let usage = |gaps: &mut dyn Iterator<Item = Range<usize>>, largest: fn(&Range<usize>) -> usize| {
             gaps.fold(
                 Usage {
                     available: 0,
@@ -145,17 +147,23 @@ impl Allocator {
                 },
                 |usage, gap| Usage {
                     available: usage.available + gap.len(),
-                    largest: usage.largest.max(gap.len()),
+                    largest: usage.largest.max(largest(&gap)),
                 },
             )
         };
         match kind {
-            Kind::Dram => usage(&mut self.dram().gaps()),
-            Kind::DramShared => usage(&mut self.dram().gaps().map(|gap| gap.start..gap.end.min(self.shared_end))),
+            Kind::Dram => usage(&mut self.dram().gaps(), dram_largest),
+            Kind::DramShared => usage(
+                &mut self.dram().gaps().map(|gap| gap.start..gap.end.min(self.shared_end)),
+                dram_largest,
+            ),
             Kind::Sram => {
                 let sram = self.sram();
                 let floor = sram.temporaries().next_multiple_of(sram.alignment);
-                usage(&mut sram.spans.gaps().map(|gap| gap.start.max(floor)..gap.end))
+                usage(
+                    &mut sram.spans.gaps().map(|gap| gap.start.max(floor)..gap.end),
+                    Range::len,
+                )
             }
         }
     }
@@ -276,10 +284,13 @@ struct Spans {
 impl Spans {
     /// Hands out `range`, narrowed to whole aligned units.
     fn new(range: Range<usize>, alignment: usize) -> Self {
-        let start = range.start.next_multiple_of(alignment);
         let end = range.end / alignment * alignment;
+        let start = range
+            .start
+            .checked_next_multiple_of(alignment)
+            .map_or(end, |start| start.min(end));
         Self {
-            range: start.min(end)..end,
+            range: start..end,
             live: BTreeMap::new(),
         }
     }
@@ -307,13 +318,20 @@ impl Spans {
             .map(|gap| gap.end - len)
     }
 
-    /// The lowest start of `len` free bytes among those that put the fewest of them below `floor`.
-    fn above(&self, floor: usize, len: usize) -> Option<usize> {
+    /// The lowest `alignment`-aligned start of `len` free bytes among those that put the fewest of
+    /// them below `floor`.
+    fn above(&self, floor: usize, len: usize, alignment: usize) -> Option<usize> {
+        debug_assert!(alignment > 0);
         self.gaps()
-            .filter(|gap| gap.len() >= len)
-            .map(|gap| {
-                let high = floor.clamp(gap.start, gap.end - len);
-                if high + len > floor { high } else { gap.start }
+            .filter_map(|gap| {
+                let low = gap.start.checked_next_multiple_of(alignment)?;
+                let last = gap.end.checked_sub(len)? / alignment * alignment;
+                (low <= last).then(|| {
+                    let high = floor
+                        .checked_next_multiple_of(alignment)
+                        .map_or(last, |at| at.clamp(low, last));
+                    if high + len > floor { high } else { low }
+                })
             })
             .min_by_key(|&at| (floor.saturating_sub(at).min(len), at))
     }
@@ -335,11 +353,296 @@ impl Sram {
 
 // PDMA P2P loses bandwidth when source and destination differ modulo 512.
 const DRAM_ALIGNMENT: usize = 512;
+// Kernels lay out DRAM tensors in 4-KiB units; starting buffers of that size on one avoids
+// straddling units, whose cost varies with earlier allocations.
+const DRAM_UNIT: usize = 4096;
+
+const _: () = {
+    assert!(DRAM_ALIGNMENT > 0);
+    assert!(DRAM_UNIT >= DRAM_ALIGNMENT && DRAM_UNIT.is_multiple_of(DRAM_ALIGNMENT));
+    assert!(matches!(dram_layout(DRAM_UNIT), Some((DRAM_UNIT, DRAM_UNIT))));
+    assert!(matches!(
+        dram_layout(DRAM_UNIT - DRAM_ALIGNMENT),
+        Some((_, DRAM_ALIGNMENT))
+    ));
+    assert!(matches!(
+        dram_layout(DRAM_UNIT - DRAM_ALIGNMENT + 1),
+        Some((DRAM_UNIT, DRAM_UNIT))
+    ));
+};
+
+const fn dram_layout(requested: usize) -> Option<(usize, usize)> {
+    let non_empty = if requested == 0 { 1 } else { requested };
+    let Some(len) = non_empty.checked_next_multiple_of(DRAM_ALIGNMENT) else {
+        return None;
+    };
+    let alignment = if len >= DRAM_UNIT { DRAM_UNIT } else { DRAM_ALIGNMENT };
+    Some((len, alignment))
+}
+
+/// Largest DRAM allocation `gap` fits under [`dram_layout`], with `DRAM_ALIGNMENT`-aligned
+/// endpoints.
+fn dram_largest(gap: &Range<usize>) -> usize {
+    debug_assert!(gap.start.is_multiple_of(DRAM_ALIGNMENT) && gap.end.is_multiple_of(DRAM_ALIGNMENT));
+    let aligned = gap
+        .start
+        .checked_next_multiple_of(DRAM_UNIT)
+        .map_or(0, |start| gap.end.saturating_sub(start));
+    if aligned >= DRAM_UNIT {
+        aligned
+    } else {
+        gap.len().min(DRAM_UNIT - DRAM_ALIGNMENT)
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::arch::rngd::sram;
+
+    fn oracle_place(gaps: &[Range<usize>], kind: Kind, shared_limit: usize, requested: usize) -> Option<usize> {
+        let len = requested.max(1).checked_next_multiple_of(DRAM_ALIGNMENT)?;
+        let align = if len >= DRAM_UNIT { DRAM_UNIT } else { DRAM_ALIGNMENT };
+        let mut best: Option<(usize, usize)> = None;
+        for gap in gaps {
+            let limit = if kind == Kind::DramShared {
+                gap.end.min(shared_limit)
+            } else {
+                gap.end
+            };
+            let Some(mut at) = gap.start.checked_next_multiple_of(align) else {
+                continue;
+            };
+            while at.checked_add(len).is_some_and(|end| end <= limit) {
+                let key = if kind == Kind::DramShared {
+                    (0, at)
+                } else {
+                    (shared_limit.saturating_sub(at).min(len), at)
+                };
+                if best.is_none_or(|current| key < current) {
+                    best = Some(key);
+                }
+                let Some(next) = at.checked_add(align) else {
+                    break;
+                };
+                at = next;
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+
+    fn oracle_largest(gaps: &[Range<usize>], kind: Kind, shared_limit: usize) -> usize {
+        let upper = gaps
+            .iter()
+            .map(|gap| {
+                let limit = if kind == Kind::DramShared {
+                    gap.end.min(shared_limit)
+                } else {
+                    gap.end
+                };
+                limit.saturating_sub(gap.start)
+            })
+            .max()
+            .unwrap_or(0);
+        let mut largest = 0;
+        let mut len = DRAM_ALIGNMENT;
+        while len <= upper {
+            if oracle_place(gaps, kind, shared_limit, len).is_some() {
+                largest = len;
+            }
+            let Some(next) = len.checked_add(DRAM_ALIGNMENT) else {
+                break;
+            };
+            len = next;
+        }
+        largest
+    }
+
+    fn assert_matches_oracle(allocator: &Arc<Allocator>, shared_end: usize) {
+        let gaps: Vec<_> = allocator.dram().gaps().collect();
+        let shared_limit = shared_end / DRAM_ALIGNMENT * DRAM_ALIGNMENT;
+        for kind in [Kind::Dram, Kind::DramShared] {
+            let usage = allocator.usage(kind);
+            let expected_largest = oracle_largest(&gaps, kind, shared_limit);
+            assert_eq!(
+                usage.largest, expected_largest,
+                "{kind:?} gaps={gaps:?} shared_end={shared_end}"
+            );
+            if usage.largest == 0 {
+                for requested in [0_usize, 1] {
+                    assert_eq!(
+                        allocator.alloc(kind, requested).unwrap_err(),
+                        Error::OutOfMemory { kind, requested },
+                        "{kind:?} gaps={gaps:?}"
+                    );
+                }
+            } else {
+                let probe = allocator.alloc(kind, usage.largest).unwrap();
+                assert_eq!(
+                    Some(probe.addr()),
+                    oracle_place(&gaps, kind, shared_limit, usage.largest),
+                    "{kind:?} gaps={gaps:?} largest={}",
+                    usage.largest
+                );
+                drop(probe);
+                let over = usage.largest + 1;
+                assert_eq!(
+                    allocator.alloc(kind, over).unwrap_err(),
+                    Error::OutOfMemory { kind, requested: over },
+                    "{kind:?} gaps={gaps:?} over={over}"
+                );
+            }
+            for requested in [0_usize, 1, 3584, 3585, 4095, 4096, 4097, 4609] {
+                let expected = oracle_place(&gaps, kind, shared_limit, requested);
+                match allocator.alloc(kind, requested) {
+                    Ok(buffer) => {
+                        assert_eq!(
+                            Some(buffer.addr()),
+                            expected,
+                            "{kind:?} gaps={gaps:?} shared_end={shared_end} requested={requested}"
+                        );
+                        drop(buffer);
+                    }
+                    Err(error) => {
+                        assert_eq!(expected, None, "{kind:?} gaps={gaps:?} requested={requested}");
+                        assert_eq!(error, Error::OutOfMemory { kind, requested });
+                    }
+                }
+            }
+        }
+    }
+
+    /// DRAM allocations rounding to 4 KiB or more start on a 4-KiB boundary, while smaller ones
+    /// keep the 512-byte grain and fill alignment gaps left before large buffers.
+    #[test]
+    fn aligns_large_dram_after_small_allocations() {
+        for kind in [Kind::Dram, Kind::DramShared] {
+            for requested in [0_usize, 1, 512, 3584] {
+                let allocator = crate::test::allocator(0..16384, 16384);
+                let first = allocator.alloc(kind, 512).unwrap();
+                let small = allocator.alloc(kind, requested).unwrap();
+                let large = allocator.alloc(kind, 4096).unwrap();
+                assert_eq!(first.addr(), 0);
+                assert_eq!(small.addr(), 512, "{kind:?} {requested}");
+                assert_eq!(large.addr(), 4096, "{kind:?} {requested}");
+                drop((first, small, large));
+            }
+            for requested in [3585_usize, 4095, 4096, 4097, 8192] {
+                let allocator = crate::test::allocator(0..16384, 16384);
+                let first = allocator.alloc(kind, 512).unwrap();
+                let large = allocator.alloc(kind, requested).unwrap();
+                let fill = allocator.alloc(kind, 3584).unwrap();
+                assert_eq!(first.addr(), 0);
+                assert_eq!(large.addr(), 4096, "{kind:?} {requested}");
+                assert_eq!(fill.addr(), 512, "{kind:?} {requested}");
+                drop((first, large, fill));
+            }
+        }
+    }
+
+    /// Local DRAM picks the lowest 4-KiB boundary minimizing aperture overlap even when the peer
+    /// aperture is unaligned or saturates `usize::MAX`.
+    #[test]
+    fn places_aligned_dram_around_peer_aperture() {
+        let allocator = crate::test::allocator(0..8192, 1024);
+        let local = allocator.alloc(Kind::Dram, 4096).unwrap();
+        assert_eq!(local.addr(), 4096);
+        let shared = allocator.alloc(Kind::DramShared, 1024).unwrap();
+        assert_eq!(shared.addr(), 0);
+        drop((local, shared));
+
+        let allocator = crate::test::allocator(0..8192, 5120);
+        let local = allocator.alloc(Kind::Dram, 4096).unwrap();
+        assert_eq!(local.addr(), 4096);
+        assert_eq!(allocator.alloc(Kind::DramShared, 4096).unwrap().addr(), 0);
+        drop(local);
+
+        let allocator = crate::test::allocator(0..10240, 5120);
+        assert_eq!(allocator.alloc(Kind::Dram, 4609).unwrap().addr(), 4096);
+
+        for shared_end in [12288, usize::MAX] {
+            let allocator = crate::test::allocator(0..12288, shared_end);
+            assert_eq!(allocator.alloc(Kind::Dram, 4096).unwrap().addr(), 0);
+        }
+    }
+
+    /// Free DRAM past the peer aperture contributes zero shared usage and admits no shared buffer.
+    #[test]
+    fn ignores_gaps_past_peer_aperture() {
+        let allocator = crate::test::allocator(0..16384, 4096);
+        let _cover = allocator.alloc(Kind::DramShared, 4096).unwrap();
+        let _above = allocator.alloc(Kind::Dram, 4096).unwrap();
+        assert_eq!(
+            allocator.usage(Kind::DramShared),
+            Usage {
+                available: 0,
+                largest: 0
+            }
+        );
+        for requested in [0_usize, 1] {
+            assert_eq!(
+                allocator.alloc(Kind::DramShared, requested).unwrap_err(),
+                Error::OutOfMemory {
+                    kind: Kind::DramShared,
+                    requested,
+                }
+            );
+        }
+    }
+
+    /// `usage(kind).largest` and `alloc` match a brute-force reference over aligned, unaligned,
+    /// fragmented, aperture-clipped, and near-`usize::MAX` layouts.
+    #[test]
+    fn reports_aligned_largest_dram_span() {
+        let ranges = [
+            0..0,
+            0..512,
+            0..3584,
+            0..4096,
+            0..7680,
+            0..8192,
+            512..4608,
+            512..8192,
+            512..8704,
+            1000..5121,
+            3584..12288,
+            (usize::MAX - 16383)..usize::MAX,
+            (usize::MAX - 8191)..usize::MAX,
+            (usize::MAX - 4095)..usize::MAX,
+            (usize::MAX - 510)..usize::MAX,
+        ];
+        let shared_ends = [
+            0,
+            512,
+            1024,
+            3584,
+            4096,
+            4608,
+            5120,
+            8192,
+            usize::MAX - 3583,
+            usize::MAX,
+        ];
+        for range in ranges {
+            for shared_end in shared_ends {
+                let allocator = crate::test::allocator(range.clone(), shared_end);
+                assert_matches_oracle(&allocator, shared_end);
+
+                let shared = allocator.alloc(Kind::DramShared, 512).ok();
+                assert_matches_oracle(&allocator, shared_end);
+
+                let first = allocator.alloc(Kind::Dram, 512).ok();
+                assert_matches_oracle(&allocator, shared_end);
+
+                let second = allocator.alloc(Kind::Dram, 4096).ok();
+                assert_matches_oracle(&allocator, shared_end);
+
+                drop(first);
+                assert_matches_oracle(&allocator, shared_end);
+                drop((shared, second));
+            }
+        }
+    }
 
     /// A peer aperture ending before free DRAM admits no shared allocation.
     #[test]
@@ -389,7 +692,14 @@ mod tests {
             (usage.available, usage.largest)
         };
         assert_eq!(allocator.capacity(Kind::Dram), 4096);
-        assert_eq!(spans(), (4096, 4096));
+        assert_eq!(spans(), (4096, 3584));
+        assert_eq!(
+            allocator.alloc(Kind::Dram, 4096).unwrap_err(),
+            Error::OutOfMemory {
+                kind: Kind::Dram,
+                requested: 4096,
+            }
+        );
         let first = allocator.alloc(Kind::Dram, 1024).unwrap();
         let second = allocator.alloc(Kind::Dram, 1024).unwrap();
         drop(first);
@@ -400,7 +710,7 @@ mod tests {
         assert_eq!(spans(), (0, 0));
         drop((head, second, tail));
         assert_eq!(allocator.capacity(Kind::Dram), 4096);
-        assert_eq!(spans(), (4096, 4096));
+        assert_eq!(spans(), (4096, 3584));
     }
 
     /// An oversized request is `OutOfMemory` with the length asked for, even at `usize::MAX`.
@@ -409,9 +719,21 @@ mod tests {
         let allocator = crate::test::allocator(0..4096, 4096);
         let _live = allocator.alloc(Kind::Sram, 1).unwrap();
         for requested in [sram::WINDOW.end as usize + 1, usize::MAX] {
-            assert!(
-                matches!(allocator.alloc(Kind::Sram, requested), Err(Error::OutOfMemory { requested: value, .. }) if value == requested)
+            assert_eq!(
+                allocator.alloc(Kind::Sram, requested).unwrap_err(),
+                Error::OutOfMemory {
+                    kind: Kind::Sram,
+                    requested,
+                }
             );
+        }
+        for kind in [Kind::Dram, Kind::DramShared] {
+            for requested in [4097, usize::MAX - 511, usize::MAX] {
+                assert_eq!(
+                    allocator.alloc(kind, requested).unwrap_err(),
+                    Error::OutOfMemory { kind, requested }
+                );
+            }
         }
         assert!(allocator.alloc(Kind::Sram, 1).is_ok());
     }

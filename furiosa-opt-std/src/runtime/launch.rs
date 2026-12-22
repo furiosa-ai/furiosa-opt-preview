@@ -59,7 +59,6 @@ impl<O: DeviceOutput> Returns<O> for &mut O {
 pub struct Prepared<W>(W);
 
 /// What a [`Prepared`] starts.
-#[doc(hidden)]
 pub trait Work {
     /// What the work yields once it completes.
     type Output;
@@ -70,11 +69,13 @@ pub trait Work {
 }
 
 impl<W: Work> Prepared<W> {
-    pub(crate) fn new(work: W) -> Self {
+    /// Wraps `work` as unstarted [`Prepared`] work.
+    pub fn new(work: W) -> Self {
         Self(work)
     }
 
-    pub(crate) fn into_work(self) -> W {
+    /// Unwraps the inner work without starting it.
+    pub fn into_work(self) -> W {
         self.0
     }
 
@@ -110,6 +111,13 @@ impl<W> Debug for Prepared<W> {
 /// Its Future only observes the result; the device worker owns submitted pinned transfers.
 #[must_use = "await the work to observe its result"]
 pub struct Submitted<F>(pub(crate) F);
+
+impl<F> Submitted<F> {
+    /// Wraps a started work future as [`Submitted`].
+    pub fn new(future: F) -> Self {
+        Self(future)
+    }
+}
 
 impl<F> Debug for Submitted<F> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -295,3 +303,35 @@ macro_rules! impl_prepend {
 }
 
 impl_prepend!(@expand [] A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W);
+
+#[cfg(test)]
+mod tests {
+    use std::future::{Ready, ready};
+
+    use super::{Prepared, Submitted, Work};
+    use crate::Error;
+
+    struct Immediate(usize);
+
+    impl Work for Immediate {
+        type Output = usize;
+        type Future = Ready<Result<usize, Error>>;
+
+        fn submit(self) -> Submitted<Self::Future> {
+            Submitted::new(ready(Ok(self.0)))
+        }
+    }
+
+    /// Custom `Work` values construct `Prepared` and `Submitted` and run via submit and await.
+    #[test]
+    fn custom_work_prepares_submits_and_awaits() {
+        let prepared = Prepared::new(Immediate(7));
+        assert_eq!(prepared.into_work().0, 7);
+
+        let submitted = Prepared::new(Immediate(11)).submit();
+        assert_eq!(futures_executor::block_on(submitted).unwrap(), 11);
+
+        let awaited = futures_executor::block_on(async { Prepared::new(Immediate(19)).await });
+        assert_eq!(awaited.unwrap(), 19);
+    }
+}

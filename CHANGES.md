@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- `furiosa_opt_abi::image::MARKER_IDS` widened from `u16` (`1 << 14`) to `u32` (`1 << 16`) to cover
+  the full 16-bit hardware TUC profile marker id space.
 - `GatherIndexTensor` and `ScatterIndexTensor`, the index a gather or scatter plan carries, are one
   type, `IndexTensor`.
 

@@ -316,6 +316,64 @@ mod tests {
         assert_eq!(reported(&profile(), &replies).unwrap()[0].duration, 15);
     }
 
+    /// Marker ids use all 16 low bits of a hit, so ids with bits 14 and 15 set round-trip without
+    /// aliasing lower 14-bit ids.
+    #[test]
+    fn decodes_16_bit_marker_ids_with_upper_bits_set() {
+        let span = |name: &str, begin, end| image::Span {
+            chunk: 0,
+            cluster: 0,
+            name: name.into(),
+            begin,
+            end,
+            ..Default::default()
+        };
+        let profile = Profile {
+            request: furiosa_opt_ipc::Profile::new(3, 16).unwrap(),
+            name: "kernel".into(),
+            markers: vec![
+                span("low", 0x0000, 0x0001),
+                span("high", 0xc000, 0xc001),
+                span("max", 0xfffe, 0xffff),
+            ],
+        };
+        let hit = |id: u16, cycle: u64| u64::from(id) | (cycle << 16);
+        let replies = [vec![vec![
+            hit(0x0000, 10),
+            hit(0xc000, 20),
+            hit(0xc001, 50),
+            hit(0xfffe, 60),
+            hit(0xffff, 100),
+            hit(0x0001, 120),
+        ]]];
+        assert_eq!(
+            reported(&profile, &replies).unwrap(),
+            [
+                Window {
+                    name: "low".into(),
+                    cluster: 0,
+                    begin: 10,
+                    end: 120,
+                    duration: 110,
+                },
+                Window {
+                    name: "high".into(),
+                    cluster: 0,
+                    begin: 20,
+                    end: 50,
+                    duration: 30,
+                },
+                Window {
+                    name: "max".into(),
+                    cluster: 0,
+                    begin: 60,
+                    end: 100,
+                    duration: 40,
+                },
+            ]
+        );
+    }
+
     /// Arming a ring no chunk can fill makes this the device breaking the profile, not an outcome
     /// a caller can meet.
     #[test]

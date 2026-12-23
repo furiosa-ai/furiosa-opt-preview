@@ -232,13 +232,15 @@ impl<'a> TryFrom<Parts<'a>> for Image<'a> {
         {
             return Err("argument slots do not match the signature".into());
         }
-        if parts.profile.spans.iter().any(|span| {
-            span.chunk as usize >= parts.executable.chunks()
-                || span.cluster as usize >= columns
-                || span.begin >= MARKER_IDS
-                || span.end >= MARKER_IDS
-        }) {
-            return Err("profile span names an invalid marker".into());
+        // Every `u16` marker id is valid under `MARKER_IDS == 1 << 16`; only chunk and cluster
+        // indices can fall outside the executable's layout.
+        if parts
+            .profile
+            .spans
+            .iter()
+            .any(|span| span.chunk as usize >= parts.executable.chunks() || span.cluster as usize >= columns)
+        {
+            return Err("profile span names an invalid chunk or cluster".into());
         }
         Ok(Self(parts))
     }
@@ -345,8 +347,8 @@ pub struct Span {
     pub instruction: Option<String>,
 }
 
-/// Marker ids a profile hit can carry, its low 14 bits.
-pub const MARKER_IDS: u16 = 1 << 14;
+/// Marker ids a profile hit can carry: its low 16 bits.
+pub const MARKER_IDS: u32 = 1 << 16;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -542,7 +544,7 @@ mod tests {
         );
         assert!(refused(|p| p.inputs.push(3)).is_some());
         assert!(refused(|p| p.sram_end = sram::WINDOW.end + 1).is_some());
-        assert!(refused(|p| p.profile.spans[0].end = MARKER_IDS).is_some());
+        assert!(refused(|p| p.profile.spans[0].cluster = 4).is_some());
         assert!(
             refused(|p| p.weight = Some(Weight {
                 kind: DramKind::Dram,

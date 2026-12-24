@@ -324,6 +324,39 @@ async fn clustered_varying_loop_matches_host() -> eyre::Result<()> {
     Ok(())
 }
 
+/// Each cluster sums `begin..end` from its own slots 2 and 0: a negative start, and one past the end.
+#[tokio::test]
+async fn runtime_start_loop_matches_host() -> eyre::Result<()> {
+    let mut device = Device::new(runtime_start_loop.topology())?;
+    let input: LocalLengths = HostTensor::<i32, m![C, P]>::from_vec([2, 91, -3, 7, 8, 92, 10, 13])
+        .to_dram(&mut device.pdma)
+        .await?;
+    let output = launch(runtime_start_loop, (&mut device, &input)).await?;
+    assert_eq!(
+        output.to_host::<m![C, P]>(&mut device.pdma).await?.into_vec(),
+        [0, -5, 0, 7, 0, 0, 0, 13]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn padded_tile_update_matches_host() -> eyre::Result<()> {
+    let mut device = Device::new(padded_tile_update.topology())?;
+    let cells = (0..64).map(|i| 100 + i * 13).collect::<Vec<_>>();
+    let input = HostTensor::<i32, m![P, E]>::from_vec(cells.clone())
+        .to_dram::<m![1], m![P, E]>(&mut device.pdma)
+        .await?;
+    let output = launch(padded_tile_update, (&mut device, &input)).await?;
+    // Element 1 of block 2, read before the loop, is added to blocks 1 and 2.
+    let added = cells[2 * E::SIZE + 1];
+    let mut expected = cells;
+    expected[E::SIZE..3 * E::SIZE]
+        .iter_mut()
+        .for_each(|cell| *cell += added);
+    assert_eq!(output.to_host::<m![P, E]>(&mut device.pdma).await?.into_vec(), expected);
+    Ok(())
+}
+
 #[tokio::test]
 async fn scalar_cast_widths_match_host() -> eyre::Result<()> {
     let mut device = Device::new(scalar_cast_widths.topology())?;

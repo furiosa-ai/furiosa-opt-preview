@@ -138,8 +138,8 @@ fn sum_into_last(device: &mut Device, values: &mut Values) {
   `len()` returns `Element::SIZE`, and every index must be non-negative and less than `len()`.
   The `Element` mapping contributes only its size: an index is not an axis coordinate.
 - **Control flow**: The body uses the same compilation rules as the enclosing device function.
-  Element indices can be runtime values, and `for` loops must start at zero.
-  A run of scalar computations and SPM `get`/`set` executes on each cluster's core as one program, so its branch conditions and loop ends may differ between chips and clusters.
+  Element indices and the starts and ends of `for` loops can be runtime values.
+  A run of scalar computations and SPM `get`/`set` executes on each cluster's core as one program, so its branch conditions and loop starts and ends may differ between chips and clusters.
   Elsewhere, a branch that executes statements needs a condition with the same value across chips and clusters.
   Selecting between already-computed scalar values, including `min` and `max`, can use a condition that differs between chips and clusters.
   Runtime `panic!` and `assert!` are not yet supported, including the assertion emitted by `clamp`.

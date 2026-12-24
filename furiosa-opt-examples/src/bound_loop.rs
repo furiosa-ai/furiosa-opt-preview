@@ -119,12 +119,42 @@ fn increment_times(device: &mut Device, row: &mut Row, count: usize) {
     }
 }
 
+/// Starts its inner loop at the outer index, producing `input + count * (count - 1) / 2` for
+/// `count >= 1`. The body reads the outer index nowhere else.
+#[device(chip = 1, pe = 1)]
+pub fn inner_loop_from_outer_index(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    let count = count.to_spm(&mut device.tdma) as usize;
+    for first in 1..count {
+        for _ in first..count {
+            increment(device, &mut row);
+        }
+    }
+    row.to_dram(&mut device.tdma)
+}
+
 /// Runs a constant end equal to its bound, producing `input + 2`.
 #[device(chip = 1, pe = 1)]
 pub fn constant_end_matches_bound(device: &mut Device, input: &Tensor) -> Tensor {
     let mut row: Row = input.to_dm(&mut device.tdma);
     #[bound(2)]
     for _ in 0..2 {
+        increment(device, &mut row);
+    }
+    row.to_dram(&mut device.tdma)
+}
+
+/// Adds `(count - 2).max(0)` to every input element, in a loop past zero that ignores its index. A
+/// loop to a constant end below zero adds nothing.
+#[device(chip = 1, pe = 1)]
+pub fn loop_past_zero_ignoring_its_index(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    let count = count.to_spm(&mut device.tdma);
+    for _ in 2..count {
+        increment(device, &mut row);
+    }
+    #[expect(clippy::reversed_empty_ranges, reason = "the empty range is the case")]
+    for _ in 4..-1 {
         increment(device, &mut row);
     }
     row.to_dram(&mut device.tdma)

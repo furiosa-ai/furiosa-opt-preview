@@ -50,10 +50,13 @@ pub mod __private {
         returns: R,
         body: impl FnOnce(&mut crate::Device, Args) -> Output,
     ) -> Submitted<Launched<R::Value>> {
-        returns.launch(device, |device, output| match kernel {
-            Ok(kernel) => CurrentBackend::launch(device, kernel.id, args, output, body),
-            Err(error) => Submitted::launched(Err(error)),
-        })
+        // A failed load is reported before the outputs are allocated, whose error would hide it.
+        match kernel {
+            Ok(kernel) => returns.launch(device, |device, output| {
+                CurrentBackend::launch(device, kernel.id, args, output, body)
+            }),
+            Err(error) => Submitted::failed(error),
+        }
     }
 }
 

@@ -51,7 +51,8 @@ fn rev() -> &'static str {
     })
 }
 
-/// Fully unrolls a zero-based device loop with a positive compile-time end before scheduling.
+/// Fully unrolls a device loop before scheduling. The loop must start and end at
+/// compile-time constants and run at least once.
 /// Takes no arguments and cannot share a loop with [`bound`].
 #[proc_macro_attribute]
 pub fn unroll(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -64,9 +65,11 @@ pub fn unroll(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand_loop_hint(item, LoopDirective::Unroll)
 }
 
-/// Declares a compile-time `usize` bound for a zero-based device loop; incompatible with [`unroll`].
-/// `MAX` must be at least 1 and a compile-time end must equal it; a runtime end above `MAX` runs
-/// the body `MAX` times on the device, and the CPU backend panics.
+/// Declares a compile-time `usize` bound `MAX` on a device loop's end; incompatible with [`unroll`].
+/// `MAX` must be at least 1 and a compile-time end must equal it. `MAX` is not a trip count: the kernel
+/// must keep every index in `0..MAX`. A constant start outside `0..MAX` is refused; otherwise the CPU
+/// backend panics at an index outside the range, and the device does not report the error: it may stop
+/// early or run the body at an index of `MAX` or more.
 #[proc_macro_attribute]
 pub fn bound(attr: TokenStream, item: TokenStream) -> TokenStream {
     if attr.is_empty() {

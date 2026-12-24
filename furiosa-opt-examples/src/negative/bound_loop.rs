@@ -1,4 +1,4 @@
-//! Rejection fixtures for `#[bound(MAX)]`.
+//! Rejection fixtures for `#[bound(MAX)]` and for a loop index of an unsupported type.
 //!
 //! A `MAX` known only at run time is a doctest rather than a kernel, for the reason
 //! [`negative`](crate::negative) gives: rustc refuses it, since the marker reads `MAX` in a `const`
@@ -47,6 +47,42 @@ pub fn constant_end_mismatches_bound(device: &mut Device, input: &Tensor) -> Ten
     row.to_dram(&mut device.tdma)
 }
 
+/// A negative constant end, which the error names as the kernel wrote it.
+#[device(chip = 1, pe = 1)]
+pub fn negative_end_mismatches_bound(device: &mut Device, input: &Tensor) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    #[bound(8)]
+    #[expect(clippy::reversed_empty_ranges, reason = "the negative end is the fixture")]
+    for _ in 4..-1 {
+        increment(device, &mut row);
+    }
+    row.to_dram(&mut device.tdma)
+}
+
+/// A constant start below zero, outside the `0..8` its bound declares.
+#[device(chip = 1, pe = 1)]
+pub fn negative_start_under_bound(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    let count = count.to_spm(&mut device.tdma);
+    #[bound(8)]
+    for _ in -2..count {
+        increment(device, &mut row);
+    }
+    row.to_dram(&mut device.tdma)
+}
+
+/// A constant start at the declared bound, so that no end within the bound runs the loop.
+#[device(chip = 1, pe = 1)]
+pub fn start_at_bound(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    let count = count.to_spm(&mut device.tdma);
+    #[bound(4)]
+    for _ in 4..count {
+        increment(device, &mut row);
+    }
+    row.to_dram(&mut device.tdma)
+}
+
 /// A declared bound beyond the `i32` index range.
 #[device(chip = 1, pe = 1)]
 pub fn bound_exceeds_index(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) -> Tensor {
@@ -66,6 +102,16 @@ pub fn zero_bound(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) 
     let count = count.to_spm(&mut device.tdma);
     #[bound(0)]
     for _ in 0..count {
+        increment(device, &mut row);
+    }
+    row.to_dram(&mut device.tdma)
+}
+
+/// An index of a type a device loop does not count in.
+#[device(chip = 1, pe = 1)]
+pub fn narrow_index(device: &mut Device, input: &Tensor) -> Tensor {
+    let mut row: Row = input.to_dm(&mut device.tdma);
+    for _ in 1..4u8 {
         increment(device, &mut row);
     }
     row.to_dram(&mut device.tdma)

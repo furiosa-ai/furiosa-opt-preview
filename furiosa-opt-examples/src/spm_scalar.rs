@@ -418,6 +418,56 @@ pub fn clustered_varying_loop(device: &mut Device, lengths: &LocalLengths) -> Cl
     values.to_dram(&mut device.tdma)
 }
 
+/// Starts past zero and ends at a runtime value read from each cluster, under a bound.
+#[device(chip = 1)]
+pub fn clustered_varying_loop_past_zero(device: &mut Device, lengths: &LocalLengths) -> Clustered {
+    let lengths: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = lengths.to_spm(&mut device.tdma);
+    let mut values = SpmTensor::<i32, Chip, m![C], Pe0, m![P, E]>::zero();
+    device.per_cluster((&lengths, &mut values), |_, (lengths, mut values)| {
+        for p in 0..4u32 {
+            #[bound(E::SIZE)]
+            for i in 2..lengths.get(p) {
+                values.set(i + p as i32 * 16, i);
+            }
+        }
+    });
+    values.to_dram(&mut device.tdma)
+}
+
+/// Sums `begin..end` on each cluster, with `begin` in slot 2 and `end` in slot 0. Writes the sum to
+/// slot 1 and clears the other two before the loop, which must not read them again.
+#[device(chip = 1)]
+pub fn runtime_start_loop(device: &mut Device, input: &LocalLengths) -> LocalLengths {
+    let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
+    device.per_cluster(&mut values, |_, mut values| {
+        let begin = values.get(2u32);
+        let end = values.get(0u32);
+        values.set(0u32, 0);
+        values.set(1u32, 0);
+        values.set(2u32, 0);
+        for i in begin..end {
+            values.set(1u32, values.get(1u32) + i);
+        }
+    });
+    values.to_dram(&mut device.tdma)
+}
+
+/// Uses a nonzero loop start to address a padded payload.
+#[device(chip = 1)]
+pub fn padded_tile_update(device: &mut Device, input: &Distributed) -> Distributed {
+    let mut values: SpmTensor<i32, Chip, Cluster, Pe0, m![P, E # 20]> = input.to_spm(&mut device.tdma);
+    device.per_cluster(&mut values, |_, mut values| {
+        let x = values.get(2 * 20u32 + 1);
+        for block in 1..3u32 {
+            for e in 0..16u32 {
+                let at = block * 20 + e;
+                values.set(at, values.get(at) + x);
+            }
+        }
+    });
+    values.to_dram(&mut device.tdma)
+}
+
 /// Matches per-cluster values at each supported integer width.
 #[device(chip = 1)]
 pub fn match_on_each_integer_width(device: &mut Device, lengths: &LocalLengths) -> LocalLengths {

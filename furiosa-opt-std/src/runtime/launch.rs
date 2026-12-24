@@ -36,7 +36,7 @@ impl<O: DeviceOutput> Returns<O> for Returned {
     ) -> Submitted<Launched<O>> {
         match O::alloc(device) {
             Ok(mut output) => run(device, &mut output).returning(output),
-            Err(error) => Submitted(Launched::Failed(error)),
+            Err(error) => Submitted::failed(error),
         }
     }
 }
@@ -222,6 +222,13 @@ pub enum Launched<O> {
 impl<O> Debug for Launched<O> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Launched").finish_non_exhaustive()
+    }
+}
+
+impl<O> Submitted<Launched<O>> {
+    /// A launch that failed before it ran.
+    pub(crate) fn failed(error: Error) -> Self {
+        Self(Launched::Failed(error))
     }
 }
 

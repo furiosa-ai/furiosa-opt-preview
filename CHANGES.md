@@ -13,6 +13,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - `GatherIndexTensor` and `ScatterIndexTensor`, the index a gather or scatter plan carries, are one
   type, `IndexTensor`.
 
+### Fixed
+
+- A device `for` loop may start at any integer, known at compile time or only at run time, as
+  `#[unroll] for c in 4..8` and `for l in first..count` do. A constant start past zero was refused with
+  "a device `for` loop must start at zero", and a run-time one was not recognized as a loop. An end that
+  is not past the start runs no trip, and `#[bound(MAX)]` still bounds the end, not the trip count;
+  a constant start outside `0..MAX` is refused.
+  Outside a `per_cluster` body, a signed range may span at most its index type's maximum: a wider
+  constant one is refused, and a wider run-time one runs no trip on the device.
+
 ## [v0.11.0]
 
 ### Fixed

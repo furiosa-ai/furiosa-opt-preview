@@ -1,5 +1,6 @@
 use furiosa_opt_examples::bound_loop::{
-    Slice, Width, increment_to_tile_boundary, loop_with_runtime_end, nested_dynamic_loops, runtime_end_reused_in_body,
+    Slice, Width, increment_to_tile_boundary, inner_loop_from_outer_index, loop_past_zero_ignoring_its_index,
+    loop_with_runtime_end, nested_dynamic_loops, runtime_end_reused_in_body,
 };
 use furiosa_opt_std::prelude::*;
 
@@ -21,6 +22,45 @@ async fn test_loop_with_runtime_end() -> eyre::Result<()> {
     for (count, iterations) in [(-1, 0), (0, 0), (4, 4)] {
         let count_dram = DramScalar::<i32>::from_host(count, &mut device.pdma).await?;
         let output = launch(loop_with_runtime_end, (&mut device, &input_dram, &count_dram)).await?;
+        assert_eq!(
+            expected(iterations),
+            output.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec(),
+            "count={count}"
+        );
+    }
+    Ok(())
+}
+
+/// Count 4 runs the inner loop 3, 2, and 1 times. A start stuck at its first value, or read as the
+/// outer trip, would give 9.
+#[tokio::test]
+async fn test_inner_loop_from_outer_index() -> eyre::Result<()> {
+    let mut device = Device::new(inner_loop_from_outer_index.topology())?;
+    let input_dram = input_host().to_dram(&mut device.pdma).await?;
+    for (count, iterations) in [(1, 0), (4, 6)] {
+        let count_dram = DramScalar::<i32>::from_host(count, &mut device.pdma).await?;
+        let output = launch(inner_loop_from_outer_index, (&mut device, &input_dram, &count_dram)).await?;
+        assert_eq!(
+            expected(iterations),
+            output.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec(),
+            "count={count}"
+        );
+    }
+    Ok(())
+}
+
+/// The loop from 2 runs `count - 2` times, and none for an end at or below its start.
+#[tokio::test]
+async fn test_loop_past_zero_ignoring_its_index() -> eyre::Result<()> {
+    let mut device = Device::new(loop_past_zero_ignoring_its_index.topology())?;
+    let input_dram = input_host().to_dram(&mut device.pdma).await?;
+    for (count, iterations) in [(-1, 0), (2, 0), (5, 3)] {
+        let count_dram = DramScalar::<i32>::from_host(count, &mut device.pdma).await?;
+        let output = launch(
+            loop_past_zero_ignoring_its_index,
+            (&mut device, &input_dram, &count_dram),
+        )
+        .await?;
         assert_eq!(
             expected(iterations),
             output.to_host::<m![Slice, Width]>(&mut device.pdma).await?.into_vec(),

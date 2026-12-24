@@ -197,14 +197,18 @@ for expert in 0..active_experts {
 # }
 ```
 
-On the device, the body runs as many times as the end says, as without the bound. Keep the end
-at or below `MAX`: above it, the device runs the body only `MAX` times, and the CPU backend panics
-once the index reaches `MAX`.
+On the device, the loop runs from its start to its end, as without the bound. Keep every index in
+`0..MAX`: the start at or above zero, and the end at or below `MAX`. A constant start outside `0..MAX`
+is refused at compile time. If a runtime start or end breaks this, the CPU backend panics at an index
+outside the range, and the device does not report the error: it may stop early or run the body at an
+index of `MAX` or more.
+
+`MAX` bounds the end, not the trip count: within the bound, a loop from `start` runs at most
+`MAX - start` times.
 
 `MAX` is a `usize` constant expression of at least 1 and may use generic parameters, such as
 `#[bound(Tile::SIZE)]` in a helper generic over `Tile`. It must fit the loop index type, so an
-`i32` loop takes at most `i32::MAX`. If the end is known at compile time, it must equal `MAX`, and the
-loop runs exactly that many times.
+`i32` loop takes at most `i32::MAX`. If the end is known at compile time, it must equal `MAX`.
 
 ## Unroll a Small Maximum
 
@@ -247,8 +251,8 @@ if 3 < active_experts { run_group(3); }
 `active_experts` is still read at runtime. Unrolling removes the loop control and lets the scheduler
 consider operations from different groups together; it does not remove the four runtime checks.
 
-The range must start at zero and end at a nonzero compile-time constant. Add `#[unroll]` to each
-level that should be expanded in a nested loop.
+The range must start and end at compile-time constants and run at least once.
+Add `#[unroll]` to each level that should be expanded in a nested loop.
 
 There is no compiler threshold for a “small” loop. Generated code grows with the static bound, so a
 four-group loop is a reasonable candidate while a 1,024-expert loop should normally remain rolled.

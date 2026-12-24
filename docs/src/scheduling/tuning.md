@@ -58,12 +58,12 @@ for group in 0..Group::SIZE {
 ```
 
 The kernel crate requires `#![feature(proc_macro_hygiene, stmt_expr_attributes)]`.
-The loop must start at zero, run at least once, and have a compile-time constant end. `#[unroll]`
-fully expands that trip count; there is no source-level partial-unroll factor or hard maximum trip
-count. In practice, generated IR and code grow with the trip count, so reserve it for small loops.
+The loop must start and end at compile-time constants and run at least once. `#[unroll]` fully
+expands the loop; there is no source-level partial-unroll factor or hard maximum trip count. In
+practice, generated IR and code grow with the trip count, so reserve it for small loops.
 
 A runtime `if` inside the body is supported and is copied into every expanded iteration. A runtime
-loop end such as `0..valid_len` is rejected before unrolling because the compiler has no fixed
+start or end, such as `0..valid_len`, is rejected before unrolling because the compiler has no fixed
 number of body copies to create.
 The loop may be in a device entry point or a helper called by one.
 Nested loops are not unrolled automatically.

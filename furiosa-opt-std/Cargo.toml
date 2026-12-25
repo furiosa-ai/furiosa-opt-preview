@@ -1,6 +1,6 @@
 [package]
 name = "furiosa-opt-std"
-version = "0.11.0+gddcad195"
+version = "0.11.0+gcbcf8cb6"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/furiosa-ai/furiosa-opt-preview"

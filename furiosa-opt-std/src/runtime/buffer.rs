@@ -81,6 +81,52 @@ impl<B: Backend> HbmBuffer<B> {
         Ok((Self::new(head), Self::new(tail)))
     }
 
+    /// Limits this view's kernel accesses to the declared runs of equal-sized blocks.
+    ///
+    /// # Safety
+    /// All instructions addressing this operand must stay within the declared blocks on every chip.
+    pub unsafe fn limit_launch(&mut self, size: usize, runs: &[Range<usize>]) -> Result<(), Error> {
+        // SAFETY: forwarded from the caller.
+        unsafe { self.0.limit_launch(size, runs) }
+    }
+
+    /// Lets this view's kernels also read the declared runs of blocks, beside the runs
+    /// [`Self::limit_launch`] declares, which a launch holds with the operand's access. The launch
+    /// holds these as a reader: a transfer that reads them, such as a copy to the host, neither waits
+    /// for the launch nor delays it; one that writes them runs before the launch if it was submitted
+    /// first and after it otherwise. Call it after `limit_launch`, with the same block size and
+    /// none of its blocks.
+    ///
+    /// # Safety
+    /// All instructions addressing this operand only read the declared blocks, and stay within
+    /// them and the blocks `limit_launch` declares, on every chip.
+    pub unsafe fn limit_launch_reads(&mut self, size: usize, runs: &[Range<usize>]) -> Result<(), Error> {
+        // SAFETY: forwarded from the caller.
+        unsafe { self.0.limit_launch_reads(size, runs) }
+    }
+
+    /// Limits this view's kernel accesses to each chip's own runs and parts of equal-sized blocks, a
+    /// pair for every chip in rank order: the set a launch holds with the operand's access, as
+    /// [`Self::limit_launch`] declares runs on every chip, then the set it holds as a reader, as
+    /// [`Self::limit_launch_reads`] does. Each run lies among the first `period` blocks and repeats
+    /// every `period` blocks over the view, which `period` blocks divide. Each part names a block of
+    /// the view and a mask of its 32 equal parts, part `j` at bit `j`. A transfer on one chip meets
+    /// only that chip's sets: a copy of bytes that only another chip's kernels write, or only parts a
+    /// launch does not hold, neither waits for the launch nor delays it.
+    ///
+    /// # Safety
+    /// All instructions addressing this operand stay on each chip within that chip's blocks and
+    /// parts, and only read the second set.
+    pub unsafe fn limit_launch_chips(
+        &mut self,
+        size: usize,
+        period: usize,
+        chips: &[((&[Range<usize>], &[(usize, u32)]), (&[Range<usize>], &[(usize, u32)]))],
+    ) -> Result<(), Error> {
+        // SAFETY: forwarded from the caller.
+        unsafe { self.0.limit_launch_chips(size, period, chips) }
+    }
+
     /// Another owner of `bytes` of every chip's range, sharing them without a copy.
     pub fn alias(&self, bytes: impl RangeBounds<usize>) -> Result<Self, Error> {
         let bytes =

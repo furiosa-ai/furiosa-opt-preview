@@ -1,6 +1,7 @@
 use furiosa_opt_examples::moe::{
-    Expert, Group, MatmulOut, MatmulRed, ScalarOutput, Slice, Width, bool_scalar_guard, bounded_dynamic_expert_loop,
-    bounded_dynamic_matmul, scalar_guard_one_chip, unrolled_bounded_dynamic_expert_loop,
+    Candidate, Expert, Group, K, MatmulOut, MatmulRed, ScalarOutput, Slice, Width, bool_scalar_guard,
+    bounded_dynamic_expert_loop, bounded_dynamic_matmul, scalar_guard_one_chip, topk_filter_compaction,
+    unrolled_bounded_dynamic_expert_loop,
 };
 use furiosa_opt_std::prelude::*;
 
@@ -140,5 +141,47 @@ async fn bounded_dynamic_matmul_skips_inactive_experts() -> eyre::Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn topk_filter_compacts_each_slice_and_zeroes_packet_padding() -> eyre::Result<()> {
+    let mut device = Device::new(topk_filter_compaction.topology())?;
+    let ranks = (0..<m![Slice]>::SIZE)
+        .flat_map(|_| (0..<m![Candidate]>::SIZE).map(|candidate| ((candidate * 5) % Candidate::SIZE) as f32))
+        .collect::<Vec<_>>();
+    let expected = ranks
+        .chunks_exact(Candidate::SIZE)
+        .flat_map(|slice| slice.iter().copied().filter(|rank| *rank < K::SIZE as f32))
+        .map(bf16::from_f32)
+        .collect::<Vec<_>>();
+    let input = HostTensor::<f32, m![Slice, Candidate]>::from_vec(ranks);
+    let input = input.to_hbm(&mut device.pdma).await?;
+
+    let output = launch(topk_filter_compaction, (&mut device, &input)).await?;
+
+    assert_eq!(
+        output.to_host::<m![Slice, K]>(&mut device.pdma).await?.into_vec(),
+        expected
+    );
+    Ok(())
+}
+
+/// A slice keeping ten into a list of four sweeps the list's one flit with its second flit.
+#[tokio::test]
+async fn filter_compaction_sweeps_a_list_it_overfills() -> eyre::Result<()> {
+    let mut device = Device::new(topk_filter_compaction.topology())?;
+    let ranks = (0..<m![Slice]>::SIZE)
+        .flat_map(|_| (0..<m![Candidate]>::SIZE).map(|candidate| if candidate < 10 { 1.0 } else { 99.0 }));
+    let input = HostTensor::<f32, m![Slice, Candidate]>::from_vec(ranks);
+    let input = input.to_hbm(&mut device.pdma).await?;
+
+    let output = launch(topk_filter_compaction, (&mut device, &input)).await?;
+
+    let swept = [1.0, 1.0, 0.0, 0.0].map(bf16::from_f32);
+    assert_eq!(
+        output.to_host::<m![Slice, K]>(&mut device.pdma).await?.into_vec(),
+        swept.repeat(<m![Slice]>::SIZE)
+    );
     Ok(())
 }

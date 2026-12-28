@@ -519,32 +519,45 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
         Self::contraction_in::<D>(lhs, rhs, lhs_map, rhs_map, pre_reduce, out_map)
     }
 
-    /// Scatters into each physical chip's destination, skipping chip and payload padding.
+    /// Scatters into each physical chip's destination, skipping chip and payload padding and the
+    /// positions past the write's prefix.
     pub(crate) fn scatter<Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M>(
         &self,
         dst: &mut BufStorage<D, B>,
         index: &BufStorage<i32, B>,
         chip: &Mapping,
-        unit: IndexUnit,
+        write: crate::backend::ScatterWrite<'_, BufStorage<i32, B>>,
     ) {
-        self.scatter_into::<Src, Domain, Idx>(dst, index, &Dst::to_value(), &IndexedAxis::to_value(), chip, unit);
+        self.scatter_into::<Src, Idx>(
+            dst,
+            index,
+            &Dst::to_value(),
+            &IndexedAxis::to_value(),
+            &Domain::to_value(),
+            chip,
+            write,
+        );
     }
 
-    pub(crate) fn scatter_into<Src: M, Domain: M, Idx: M>(
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn scatter_into<Src: M, Idx: M>(
         &self,
         dst: &mut BufStorage<D, B>,
         index: &BufStorage<i32, B>,
         destination: &Mapping,
         indexed_axis: &Mapping,
+        domain: &Mapping,
         chip: &Mapping,
-        unit: IndexUnit,
+        write: crate::backend::ScatterWrite<'_, BufStorage<i32, B>>,
     ) {
+        let crate::backend::ScatterWrite { unit, prefix } = write;
         let updates = in_chip_elements(&Src::to_value(), chip);
         let destination = in_chip_elements(destination, chip);
-        let domain = Domain::to_value();
 
         let domain_size = domain.iter_positions().flatten().count();
         let indexed_axis_size = indexed_axis.iter_positions().flatten().count();
+        let live = prefix.map(|prefix| live_positions(&prefix, chip, domain));
+        // Positions past their prefix move nothing, so their index values are never read.
         let index_positions = axis_positions_by_chip(
             index,
             &Idx::to_value(),
@@ -552,7 +565,7 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
             unit,
             indexed_axis_size,
             domain_size,
-            None,
+            live.as_deref(),
         );
 
         let (update_offsets, destination_offsets) = {
@@ -565,7 +578,7 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
             let update_offsets = live_offsets_by(
                 &updates,
                 &payload,
-                &domain,
+                domain,
                 SequencerMode::Read,
                 "scatter: updates factor into payload x domain",
             );
@@ -589,7 +602,9 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
             {
                 // Each row fixes one payload coordinate; domain order makes the last update win.
                 for (domain_position, &update_offset) in update_row.iter().enumerate() {
-                    let indexed_position = positions[domain_position].expect("scatter decodes every index");
+                    let Some(indexed_position) = positions[domain_position] else {
+                        continue;
+                    };
                     let destination_offset = destination_base + destination_row[indexed_position];
                     let value = self.get(update_base + update_offset);
                     dst.set(destination_offset, value);
@@ -636,22 +651,7 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
 
         let domain_size = domain.iter_positions().flatten().count();
         let indexed_axis_size = indexed_axis.iter_positions().flatten().count();
-        let live = batch_prefix.map(|prefix| {
-            let batches = chip.clone().pair(domain.clone());
-            let positions = sequence(&[&prefix.sparse], &[&batches], SequencerMode::Locate)
-                .expect("prefix sparse axis must occur in the gather domain")[0]
-                .iter();
-            let rows = sequence(&[&prefix.batch], &[&batches], SequencerMode::Locate)
-                .expect("prefix lengths must cover gather batches")[0]
-                .iter();
-            positions
-                .zip(rows)
-                .map(|(position, row)| {
-                    let length = i64::from(prefix.lengths.get(row).max(0)) - i64::from(prefix.offset.max(0));
-                    position < usize::try_from(length.max(0)).expect("nonnegative prefix length")
-                })
-                .collect::<Vec<_>>()
-        });
+        let live = batch_prefix.map(|prefix| live_positions(&prefix, chip, domain));
         // Scalar prefixes validate every index; batch-masked entries have no index operand.
         let index_positions = axis_positions_by_chip(
             index,
@@ -987,6 +987,28 @@ fn in_chip_elements(mapping: &Mapping, chip: &Mapping) -> Mapping {
         .1
 }
 
+/// Whether each chip and `domain` position lies within its batch's prefix, in chip-major order.
+fn live_positions<B: Buf>(
+    prefix: &crate::backend::Prefix<'_, BufStorage<i32, B>>,
+    chip: &Mapping,
+    domain: &Mapping,
+) -> Vec<bool> {
+    let batches = chip.clone().pair(domain.clone());
+    let positions = sequence(&[&prefix.sparse], &[&batches], SequencerMode::Locate)
+        .expect("prefix sparse axis must occur in the index domain")[0]
+        .iter();
+    let rows = sequence(&[&prefix.batch], &[&batches], SequencerMode::Locate)
+        .expect("prefix lengths must cover the index batches")[0]
+        .iter();
+    positions
+        .zip(rows)
+        .map(|(position, row)| {
+            let length = i64::from(prefix.lengths.get(row).max(0)) - i64::from(prefix.offset.max(0));
+            position < usize::try_from(length.max(0)).expect("nonnegative prefix length")
+        })
+        .collect()
+}
+
 /// Decodes all live index values per active chip, retaining physical chip numbers.
 fn axis_positions_by_chip<B: Buf>(
     index: &BufStorage<i32, B>,
@@ -1236,7 +1258,7 @@ mod tests {
                 domain: &<m![Rows]>::to_value(),
                 prefix: None,
                 unit: IndexUnit::Bytes(NonZeroUsize::new(16).unwrap()),
-                batch_prefix: Some(crate::backend::GatherPrefix {
+                batch_prefix: Some(crate::backend::Prefix {
                     lengths: &lengths,
                     batch: <m![1]>::to_value(),
                     sparse: <m![Rows]>::to_value(),

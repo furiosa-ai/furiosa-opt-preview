@@ -1,5 +1,6 @@
-//! MoE primitives for runtime-scalar execution guards.
+//! MoE primitives for runtime-scalar execution guards and bounded filter compaction.
 
+use furiosa_opt_std::prelude::BitReq::{Ignore, One};
 use furiosa_opt_std::prelude::*;
 
 axes![
@@ -10,7 +11,9 @@ axes![
     MatmulOut = 8,
     MatmulRed = 16,
     ScalarOutput = 128,
-    ChipScalarOutput = 1024
+    ChipScalarOutput = 1024,
+    Candidate = 32,
+    K = 4
 ];
 
 type Chip = m![1];
@@ -245,4 +248,33 @@ pub fn i64_scalar_guard(device: &mut Device, value: &HbmScalar<i64>) -> HbmTenso
         output.view_mut().memset(1, &mut device.sub);
     }
     output.to_hbm(&mut device.tdma)
+}
+
+/// Compacts the entries whose precomputed rank is below `K`, then casts the packed stream.
+#[device(chip = 1, pe = 1)]
+pub fn topk_filter_compaction(
+    device: &mut Device,
+    ranks: &HbmTensor<f32, Chip, m![Slice, Candidate]>,
+) -> HbmTensor<bf16, Chip, m![Slice, K]> {
+    let ranks = ranks.to_dm::<Cluster, m![Slice], m![Candidate]>(&mut device.tdma);
+    let compacted: DmTensor<bf16, Chip, Cluster, m![Slice], m![K]> = device
+        .main
+        .begin(ranks.view())
+        .fetch::<m![Candidate / 8], m![Candidate % 8]>()
+        .fetch_cast::<f32>()
+        .collect::<m![Candidate / 8], m![Candidate % 8]>()
+        .vector_init()
+        .vector_intra_slice_tag(TagMode::Comparison([
+            Cmp::Less(const { K::SIZE as f32 }),
+            Cmp::False,
+            Cmp::False,
+            Cmp::False,
+        ]))
+        .vector_compact::<m![1], m![K # 8]>(TagGuard::matches([One, Ignore, Ignore, Ignore]))
+        .vector_final()
+        .cast::<bf16, m![K # 16]>()
+        .commit_trim::<m![K]>()
+        .commit();
+
+    compacted.to_hbm(&mut device.tdma)
 }

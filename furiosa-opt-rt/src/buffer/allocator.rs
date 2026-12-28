@@ -88,9 +88,9 @@ impl Allocator {
                         (at.saturating_add(len) <= gap.end.min(self.shared_end)).then_some(at)
                     })
                 } else {
-                    // Chip-local memory leaves the aperture, the only DRAM shared memory can use, to
-                    // shared allocations as far as the free spans allow.
-                    allocator.above(self.shared_end, len, alignment)
+                    // Chip-local memory fills DRAM from its end: the free bytes stay one run from
+                    // the start, where the aperture, the only DRAM shared memory can use, lies.
+                    allocator.top(len, alignment)
                 }
                 .ok_or(full)?;
                 debug_assert!(at.is_multiple_of(DRAM_ALIGNMENT), "peer DMA needs aligned DRAM");
@@ -119,6 +119,8 @@ impl Allocator {
             }
         };
         Ok(Buffer {
+            launch_blocks: None,
+            launch_reads: None,
             offset: 0,
             len: requested,
             allocation: Arc::new(Allocation {
@@ -318,21 +320,6 @@ impl Spans {
             })
             .last()
     }
-
-    /// The lowest `alignment`-aligned start of `len` free bytes among those that put the fewest of
-    /// them below `floor`.
-    fn above(&self, floor: usize, len: usize, alignment: usize) -> Option<usize> {
-        self.gaps()
-            .filter_map(|gap| {
-                let low = gap.start.checked_next_multiple_of(alignment)?;
-                let last = gap.end.checked_sub(len)? / alignment * alignment;
-                (low <= last).then(|| {
-                    let high = floor.next_multiple_of(alignment).clamp(low, last);
-                    if high + len > floor { high } else { low }
-                })
-            })
-            .min_by_key(|&at| (floor.saturating_sub(at).min(len), at))
-    }
 }
 
 struct Sram {
@@ -414,6 +401,21 @@ mod tests {
             allocator.alloc(Kind::DramShared, 1),
             Err(Error::OutOfMemory { .. })
         ));
+    }
+
+    /// Chip-local buffers fill DRAM from its end, so the free bytes are one run from its start and
+    /// a buffer larger than the DRAM past the aperture still finds its span.
+    #[test]
+    fn fills_chip_local_dram_from_the_end() {
+        let allocator = crate::test::allocator(0..16384, 4096);
+        let weights = allocator.alloc(Kind::Dram, 8192).unwrap();
+        assert_eq!(weights.addr(), 8192);
+        let cache = allocator.alloc(Kind::Dram, 4096).unwrap();
+        assert_eq!(cache.addr(), 4096);
+        let usage = allocator.usage(Kind::Dram);
+        assert_eq!((usage.available, usage.largest), (4096, 4096));
+        let shared = allocator.alloc(Kind::DramShared, 2048).unwrap();
+        assert_eq!(shared.addr(), 0);
     }
 
     /// Shared DRAM lies inside the peer aperture and draws on the same capacity as the rest; its

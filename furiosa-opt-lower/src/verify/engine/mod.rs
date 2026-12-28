@@ -14,8 +14,9 @@ pub use collect::{
     config_to_vrf,
 };
 pub use commit_adapter::{
-    CommitCastError, CommitCastInput, CommitCastKind, CommitTrimError, CommitTrimInput, config_commit_cast,
-    config_commit_trim,
+    CommitCastError, CommitCastInput, CommitCastKind, CommitPackedInput, CommitTrimError, CommitTrimInput,
+    CommitValidCountPackError, CommitValidCountPackInput, config_commit_cast, config_commit_packed, config_commit_trim,
+    config_commit_valid_count_pack,
 };
 pub use contraction::{
     ContractLaneError, ContractLaneInput, ContractPacketError, ContractPacketInput, ContractTimeError,
@@ -26,7 +27,10 @@ pub use fetch::{
     FetchDimensionsInput, FetchLiftDimension, FetchLiftError, FetchLiftInput, config_fetch_dimensions,
     config_fetch_lift,
 };
-pub use fetch_adapter::{FetchContext, FetchVolumeError, config_fetch_volume};
+pub use fetch_adapter::{
+    FetchContext, FetchMask, FetchMaskChunk, FetchMaskError, FetchMaskInput, FetchVolumeError, config_fetch_mask,
+    config_fetch_volume, unfilled,
+};
 pub use vector::{
     ReduceLabelInput, UnreadableCause, VectorError, VectorIntraSliceUnzipInput, VectorNarrowSplitInput,
     VectorNarrowTrimInput, VectorWidenConcatInput, VectorWidenPadInput, VrfOperandError, VrfOperandInput,

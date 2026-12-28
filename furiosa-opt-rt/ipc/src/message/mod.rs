@@ -78,8 +78,8 @@ pub struct Staged {
     pub token: u64,
 }
 
-/// Copies `len` bytes on the cluster's DMA channels between a host range mapped for this cluster,
-/// as `furiosa_opt_abi::arch::rngd::dma::Operand` encodes it, and its local memory.
+/// Copies `len` bytes on the cluster's DMA channels within its local memory, or between that and a
+/// host range mapped for this cluster, as `furiosa_opt_abi::arch::rngd::dma::Operand` encodes it.
 #[derive(Decode, Encode, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Copy {
     pub source: u64,

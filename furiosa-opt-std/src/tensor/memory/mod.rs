@@ -758,6 +758,25 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorView<'l, D,
         self.read(dma, |src| dst.write(dma, |mut dst| dst.transpose(src, true)));
     }
 
+    /// [`Self::to_hbm_view`] of positions `[0, count)` of `Row` (every one past its size); the
+    /// destination's other positions keep their values. `count` may be known only at run time.
+    #[primitive(HbmTensorView::to_hbm_prefix)]
+    pub fn to_hbm_prefix<Row: M, const DMA: Dma, Chip2: M, Element2: M, Chips2>(
+        self,
+        dma: &mut DmaContext<{ DMA }, B>,
+        dst: HbmTensorViewMut<'l, D, Chip2, Element2, B, Chips2>,
+        count: usize,
+    ) {
+        self.read(dma, |src| {
+            dst.write(dma, |mut dst| {
+                for row in 0..count.min(Row::SIZE) {
+                    let src = src.tile_derived::<Row, 1>(row);
+                    dst.reborrow().tile_derived::<Row, 1>(row).transpose(src, true);
+                }
+            });
+        });
+    }
+
     /// Writes to data memory tensor view.
     #[primitive(HbmTensorView::to_dm_view)]
     pub fn to_dm_view<Chip2: M, Cluster: M, Slice: M, Element2: M>(

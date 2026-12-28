@@ -315,7 +315,8 @@ impl<D: Scalar, Mapping: M, B: Backend> Tensor<D, Mapping, B> {
         chip: &::furiosa_mapping::Mapping,
         unit: IndexUnit,
     ) {
-        B::scatter::<D, Mapping, Domain, IndexedAxis, Dst, Idx>(&self.inner, &mut dst.inner, &index.inner, chip, unit);
+        let write = crate::backend::ScatterWrite { unit, prefix: None };
+        B::scatter::<D, Mapping, Domain, IndexedAxis, Dst, Idx>(&self.inner, &mut dst.inner, &index.inner, chip, write);
     }
 
     /// Gathers all entries or a requested prefix on each chip.

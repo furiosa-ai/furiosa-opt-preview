@@ -19,6 +19,10 @@ use crate::{Error, Result, Topology};
 pub struct Buffer {
     offset: usize,
     len: usize,
+    /// The blocks a launch operand bound through this buffer holds with its access, and those it
+    /// holds as a reader: one set every chip holds, or each chip's own in rank order.
+    pub(crate) launch_blocks: Option<Arc<[Blocks]>>,
+    pub(crate) launch_reads: Option<Arc<[Blocks]>>,
     allocation: Arc<Allocation>,
 }
 
@@ -43,10 +47,14 @@ impl Buffer {
     pub fn split_at(mut self, offset: usize) -> Result<(Self, Self)> {
         bounds(offset.., self.len)?;
         let tail = Self {
+            launch_blocks: None,
+            launch_reads: None,
             offset: self.offset + offset,
             len: self.len - offset,
             allocation: Arc::clone(&self.allocation),
         };
+        self.launch_blocks = None;
+        self.launch_reads = None;
         self.len = offset;
         Ok((self, tail))
     }
@@ -56,6 +64,70 @@ impl Buffer {
     /// [`crate::Error::Busy`].
     pub fn alias(&self, bytes: impl RangeBounds<usize>) -> Result<Self> {
         Ok(self.slice(bytes)?.retain())
+    }
+
+    /// Limits launch operands bound through this view to the named blocks. Transfers retain their own regions.
+    ///
+    /// # Safety
+    /// Every device instruction using this view as a launch operand must stay inside these blocks,
+    /// including indirect accesses, padding and peer writes.
+    pub unsafe fn limit_launch(&mut self, blocks: Blocks) -> Result<()> {
+        Hold::blocks(self.slice(..)?, Access::Write, &blocks)?;
+        self.launch_blocks = Some(Arc::from([blocks]));
+        self.launch_reads = None;
+        Ok(())
+    }
+
+    /// Lets launch operands bound through this view also read the named blocks, beside the blocks
+    /// [`Self::limit_launch`] names. A launch holds those with the operand's access and these as
+    /// a reader: a read queued on one of these neither waits for the launch nor delays it, and a
+    /// write queued on one runs before the launch if it was queued first, after it otherwise.
+    /// [`Error::Invalid`] unless `limit_launch` named blocks of the same size and none of these.
+    ///
+    /// # Safety
+    /// Device instructions using this view as a launch operand only read these blocks, and reach
+    /// no block outside the two sets, including indirect accesses, padding and peer writes.
+    pub unsafe fn limit_launch_reads(&mut self, blocks: Blocks) -> Result<()> {
+        Hold::blocks(self.slice(..)?, Access::Read, &blocks)?;
+        let Some([limited]) = self.launch_blocks.as_deref() else {
+            return Err(Error::Invalid("read blocks follow limit_launch".into()));
+        };
+        if blocks.overlaps(limited)? {
+            return Err(Error::Invalid("a launch reads or writes a block, not both".into()));
+        }
+        self.launch_reads = Some(Arc::from([blocks]));
+        Ok(())
+    }
+
+    /// Limits launch operands bound through this view to each chip's own blocks, a pair for every
+    /// chip the buffer spans in rank order: the first held with the operand's access and the second
+    /// as a reader, as [`Self::limit_launch`] and [`Self::limit_launch_reads`] hold their blocks on
+    /// every chip. Work on one chip meets only that chip's pair. [`Error::Invalid`] unless every
+    /// pair's blocks tile the view and no byte is in both.
+    ///
+    /// # Safety
+    /// Device instructions using this view as a launch operand reach on each chip only that chip's
+    /// two sets and only read its second, including indirect accesses, padding and peer writes.
+    pub unsafe fn limit_launch_chips(&mut self, chips: Vec<(Blocks, Blocks)>) -> Result<()> {
+        let spans = usize::from(self.topology().chips);
+        if chips.len() != spans {
+            return Err(Error::Invalid(format!(
+                "{} chips' blocks for a buffer on {spans} chips",
+                chips.len()
+            )));
+        }
+        let view = self.slice(..)?;
+        for (blocks, reads) in &chips {
+            Hold::blocks(view, Access::Write, blocks)?;
+            Hold::blocks(view, Access::Read, reads)?;
+            if reads.overlaps(blocks)? {
+                return Err(Error::Invalid("a launch reads or writes a block, not both".into()));
+            }
+        }
+        let (blocks, reads): (Vec<Blocks>, Vec<Blocks>) = chips.into_iter().unzip();
+        self.launch_blocks = Some(blocks.into());
+        self.launch_reads = Some(reads.into());
+        Ok(())
     }
 
     /// Lets a launch hold overlapping views of this buffer's allocation, which a lease otherwise
@@ -71,6 +143,8 @@ impl Buffer {
     /// Extends this range by an adjacent range of the same allocation; aliases and gaps stay separate.
     pub fn join(&mut self, other: &Self) -> bool {
         if Arc::ptr_eq(&self.allocation, &other.allocation) && self.offset + self.len == other.offset {
+            self.launch_blocks = None;
+            self.launch_reads = None;
             self.len += other.len;
             true
         } else {
@@ -207,15 +281,27 @@ impl<'a> BufferSlice<'a> {
         self
     }
 
+    pub(crate) fn same_allocation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.buffer.allocation, &other.buffer.allocation)
+    }
+
     /// Compares allocation, starting offset, and selected chips; extents may differ.
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.buffer.allocation, &other.buffer.allocation)
-            && self.addr() == other.addr()
-            && self.chips == other.chips
+        self.same_allocation(other) && self.addr() == other.addr() && self.chips == other.chips
     }
 
     pub(crate) fn retain(&self) -> Buffer {
         Buffer {
+            launch_blocks: if self.offset == 0 && self.len == self.buffer.len {
+                self.buffer.launch_blocks.clone()
+            } else {
+                None
+            },
+            launch_reads: if self.offset == 0 && self.len == self.buffer.len {
+                self.buffer.launch_reads.clone()
+            } else {
+                None
+            },
             offset: self.buffer.offset + self.offset,
             len: self.len,
             allocation: Arc::clone(&self.buffer.allocation),

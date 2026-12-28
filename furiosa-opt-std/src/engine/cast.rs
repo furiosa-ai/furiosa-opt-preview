@@ -47,6 +47,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -66,7 +67,9 @@ impl<'l, const T: Tu, P: CanApplyCast, D: VeScalar, Chip: M, Cluster: M, Slice: 
         D: CastEngineCast<OutD>,
     {
         verify_cast::<D, OutD, Packet, OutPacket>();
-        CastTensor::new(self.device, self.inner.map(|v| v.cast()).transpose(false))
+        let mut output = CastTensor::new(self.device, self.inner.map(|v| v.cast()).transpose(false));
+        output.written = self.written;
+        output
     }
 }
 // ANCHOR_END: cast_impl

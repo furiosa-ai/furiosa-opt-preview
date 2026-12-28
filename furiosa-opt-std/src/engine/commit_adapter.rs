@@ -11,12 +11,15 @@
 //!
 //! - `commit_trim::<OutPacket>()` → `CommitTrimTensor`
 //! - `commit_cast::<OutD>()` / `commit_cast_relu::<OutD>()` → `CommitCastTensor` (main)
-//! - `commit_valid_count_pack(count)` → `CommitValidCountPackTensor` (sub)
+//! - `commit_valid_count_pack::<OutPacket>()` → `CommitValidCountPackTensor` (sub)
 
 use std::marker::PhantomData;
 
 use furiosa_mapping::*;
-use furiosa_opt_lower::{CommitCastInput, CommitCastKind, CommitTrimInput, config_commit_cast, config_commit_trim};
+use furiosa_opt_lower::{
+    CommitCastInput, CommitCastKind, CommitTrimInput, CommitValidCountPackInput, config_commit_cast,
+    config_commit_trim, config_commit_valid_count_pack,
+};
 use furiosa_opt_macro::primitive;
 
 use crate::backend::Backend;
@@ -56,6 +59,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -86,6 +90,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -116,6 +121,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -145,7 +151,9 @@ impl<
     pub fn commit_trim<OutPacket: M>(self) -> CommitTrimTensor<'l, T, D, Chip, Cluster, Slice, Time, OutPacket, B> {
         verify_commit_trim::<D, Packet, OutPacket>();
         // `transpose(false)` is type-system filler; real trim lowering lands with the backend wiring.
-        CommitTrimTensor::new(self.device, self.inner.transpose(false))
+        let mut output = CommitTrimTensor::new(self.device, self.inner.transpose(false));
+        output.written = self.written;
+        output
     }
 }
 // ANCHOR_END: commit_trim_impl
@@ -177,7 +185,9 @@ impl<
         D: CommitCast<OutD>,
     {
         verify_commit_cast::<Packet>();
-        CommitCastTensor::new(self.device, self.inner.map(|v| v.cast()))
+        let mut output = CommitCastTensor::new(self.device, self.inner.map(|v| v.cast()));
+        output.written = self.written;
+        output
     }
 
     /// The same cast with a ReLU fused in, clamping negative values to zero.
@@ -191,37 +201,24 @@ impl<
         D: CommitCast<OutD>,
     {
         verify_commit_cast::<Packet>();
-        CommitCastTensor::new(self.device, self.inner.map(|v| v.cast_relu()))
+        let mut output = CommitCastTensor::new(self.device, self.inner.map(|v| v.cast_relu()));
+        output.written = self.written;
+        output
     }
 }
 // ANCHOR_END: commit_cast_impl
 
 // ANCHOR: commit_valid_count_pack_impl
-impl<
-    'l,
-    const T: Tu,
-    P: CanApplyCommitValidCountPack,
-    D: Scalar,
-    Chip: M,
-    Cluster: M,
-    Slice: M,
-    Time: M,
-    Packet: M,
-    B: Backend,
-> TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, B>
+impl<'l, P: CanApplyCommitValidCountPack, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
+    TuTensor<'l, { Tu::Sub }, P, D, Chip, Cluster, Slice, Time, Packet, B>
 {
-    /// Runs the Commit Adapter's valid-count-packing stage (sub-context
-    /// only). The count comes from a per-call argument; the trailing
-    /// elements are discarded. The packed stream keeps the input
-    /// `Time` / `Packet` shape at this skeleton stage.
-    // TODO: `_valid_count` is currently discarded. The backend
-    // `TuOperationCommitValidCountPack` record does not store it yet.
+    /// Runs the Commit Adapter's valid-count-packing stage (sub context only): each packet keeps its
+    /// leading `OutPacket` elements, and the commit writes the kept elements back to back.
     #[primitive(TuTensor::commit_valid_count_pack)]
-    pub fn commit_valid_count_pack(
+    pub fn commit_valid_count_pack<OutPacket: M>(
         self,
-        _valid_count: usize,
-    ) -> CommitValidCountPackTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet, B> {
-        verify_commit_valid_count_pack::<D, Time, Packet>();
+    ) -> CommitValidCountPackTensor<'l, { Tu::Sub }, D, Chip, Cluster, Slice, Time, OutPacket, B> {
+        verify_commit_valid_count_pack::<D, Packet, OutPacket>();
         CommitValidCountPackTensor::new(self.device, self.inner.transpose(false))
     }
 }
@@ -247,9 +244,14 @@ fn verify_commit_cast<Packet: M>() {
     .unwrap_or_else(|message| panic!("{message}"));
 }
 
-#[allow(clippy::extra_unused_type_parameters)]
-fn verify_commit_valid_count_pack<D: Scalar, Time: M, Packet: M>() {
-    todo!("commit_valid_count_pack is not yet implemented")
+/// Validates the Commit Adapter's valid count packing via [`config_commit_valid_count_pack`].
+fn verify_commit_valid_count_pack<D: Scalar, Packet: M, OutPacket: M>() {
+    config_commit_valid_count_pack(CommitValidCountPackInput {
+        in_packet: Packet::to_value(),
+        out_packet: OutPacket::to_value(),
+        element_bits: D::BITS,
+    })
+    .unwrap_or_else(|message| panic!("{message}"));
 }
 
 #[cfg(test)]

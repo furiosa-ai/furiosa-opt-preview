@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 
 use crate::buffer::{Lease, Owner, Request};
 use crate::pinned::{DmaBuf, Registration};
-use crate::{Access, Buffer, BufferSlice, BufferSliceMut, Device, Error, Hold, HostBufferSliceMut, Result};
+use crate::{Access, Blocks, Buffer, BufferSlice, BufferSliceMut, Device, Error, Hold, HostBufferSliceMut, Result};
 
 /// A launch's arguments; device memory is checked against other work by the runtime's access
 /// tracking when the launch is admitted, not by the view's borrow.
@@ -94,6 +94,11 @@ impl Arguments {
 
     /// Room for `regions` the caller holds beside the operands and the staged image.
     pub(super) fn reserve(&mut self, regions: usize) {
+        // An operand that also reads blocks, or holds each chip's own, holds them in records of their own.
+        let regions = regions
+            + (self.values.iter())
+                .map(|operand| operand.requests().count().saturating_sub(1))
+                .sum::<usize>();
         if self.limit + IMAGE + regions > self.access.capacity() {
             self.access = Lease::new(self.limit + IMAGE + regions);
         }
@@ -104,26 +109,7 @@ impl Arguments {
         self.access.admit(
             self.values
                 .iter()
-                .filter_map(|operand| match operand {
-                    Operand::Device { access, .. } => {
-                        Some(Request::from((operand.buffer().expect("device operand"), *access)))
-                    }
-                    Operand::Host {
-                        allocation,
-                        registration,
-                        offset,
-                        len,
-                    } => Some(Request::host(
-                        crate::pinned::Backing {
-                            dmabuf: allocation,
-                            registration: Some(registration),
-                            offset: *offset as usize,
-                        },
-                        *len,
-                        Access::Write,
-                    )),
-                    Operand::Unbound | Operand::Value(_) => None,
-                })
+                .flat_map(Operand::requests)
                 .chain(held.into_iter().map(Request::from)),
         )
     }
@@ -215,7 +201,11 @@ impl Operand {
             (Self::Value(value), Argument::Value(other)) => value == other,
             (Self::Device { access, .. }, _) => match (self.buffer(), argument.device()) {
                 (Some(bound), Some((view, other))) => {
-                    bound.ptr_eq(&view) && bound.len() == view.len() && *access == other
+                    bound.ptr_eq(&view)
+                        && bound.len() == view.len()
+                        && *access == other
+                        && bound.buffer().launch_blocks == view.retain().launch_blocks
+                        && bound.buffer().launch_reads == view.retain().launch_reads
                 }
                 _ => false,
             },
@@ -244,6 +234,58 @@ impl Operand {
             _ => None,
         }
     }
+
+    /// What a launch holds of this operand: the blocks its view is limited to with the operand's
+    /// access and those it reads as a reader, else the whole view; a host operand's bytes.
+    fn requests(&self) -> impl Iterator<Item = Request<'_>> {
+        let (whole, limits) = match self {
+            Self::Device { access, .. } => {
+                let view = self.buffer().expect("device operand");
+                let buffer = view.buffer();
+                match buffer.launch_blocks.as_deref() {
+                    Some(blocks) => {
+                        let reads = buffer.launch_reads.as_deref().unwrap_or_default();
+                        (None, Some((view, *access, blocks, reads)))
+                    }
+                    None => (Some(Request::from((view, *access))), None),
+                }
+            }
+            Self::Host {
+                allocation,
+                registration,
+                offset,
+                len,
+            } => {
+                let backing = crate::pinned::Backing {
+                    dmabuf: allocation,
+                    registration: Some(registration),
+                    offset: *offset as usize,
+                };
+                (Some(Request::host(backing, *len, Access::Write)), None)
+            }
+            Self::Unbound | Self::Value(_) => (None, None),
+        };
+        let limits = limits.into_iter().flat_map(|(view, access, blocks, reads)| {
+            limited(view, access, blocks).chain(limited(view, Access::Read, reads))
+        });
+        whole.into_iter().chain(limits)
+    }
+}
+
+/// The holds with `access` of `sets` in `view`: one set on every chip the view selects, or each
+/// chip's own set on that chip, a chip whose set is empty or which the view leaves out holding none.
+fn limited<'a>(view: BufferSlice<'a>, access: Access, sets: &'a [Blocks]) -> impl Iterator<Item = Request<'a>> {
+    let every = sets.len() == 1;
+    (sets.iter().enumerate()).filter_map(move |(chip, blocks)| {
+        let view = match every {
+            true => view,
+            false if blocks.is_empty() => return None,
+            false => view.on(chip).ok()?,
+        };
+        Some(Request::from(
+            Hold::blocks(view, access, blocks).expect("mask was checked on this view"),
+        ))
+    })
 }
 
 /// Regions a launch holds beside its operands and the caller's: the staged image.
@@ -252,6 +294,195 @@ const IMAGE: usize = 1;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An operand protects its accessed pages until completion; unqualified operands protect every page.
+    #[test]
+    fn protects_accessed_pages() {
+        use crate::Access::{Read, Write};
+        use crate::Blocks;
+        let device = Arc::new(crate::test::device(&[0], 8));
+        let full = device.alloc(crate::memory::Kind::Dram, 512).unwrap();
+        let mut scoped = full.alias(..).unwrap();
+        let blocks = Blocks::new(128, 4, [1..2, 3..4]).unwrap();
+        // SAFETY: the synthetic launch accesses only the two declared pages.
+        unsafe { scoped.limit_launch(blocks).unwrap() };
+        for (buffer, sparse) in [(&scoped, true), (&full, false)] {
+            let mut arguments = Arguments::new(1, Arc::downgrade(&device));
+            arguments.bind(0, Argument::Write(buffer.slice(..).unwrap())).unwrap();
+            arguments.acquire([]).unwrap();
+            for page in 0..4 {
+                let view = full.slice(page * 128..(page + 1) * 128).unwrap();
+                for access in [Read, Write] {
+                    assert_eq!(Lease::acquire([(view, access)]).is_err(), !sparse || page % 2 == 1);
+                }
+            }
+            arguments.clear();
+            assert!(Lease::acquire([(full.slice(..).unwrap(), Write)]).is_ok());
+        }
+        let mut args = Arguments::new(1, Arc::downgrade(&device));
+        args.bind(0, Argument::Write(scoped.slice(..).unwrap())).unwrap();
+        assert!(args.bind(0, Argument::Write(full.slice(..).unwrap())).is_err());
+    }
+
+    /// A launch holds its read blocks as a reader: other readers share them, a write queued before
+    /// the launch runs first, one queued after it waits, and a write-held block still excludes both.
+    #[test]
+    fn holds_read_blocks_as_a_reader() {
+        use crate::Access::{Read, Write};
+        use crate::Blocks;
+        use crate::buffer::Admission;
+        use crate::test::{Wakes, poll};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let device = Arc::new(crate::test::device(&[0], 8));
+        let full = device.alloc(crate::memory::Kind::Dram, 512).unwrap();
+        let mut scoped = full.alias(..).unwrap();
+        // SAFETY: the synthetic launch writes page 1 and reads page 3 alone.
+        unsafe {
+            scoped
+                .limit_launch(Blocks::new(128, 4, std::iter::once(1..2)).unwrap())
+                .unwrap();
+            assert!(
+                scoped
+                    .limit_launch_reads(Blocks::new(128, 4, [1..2, 3..4]).unwrap())
+                    .is_err()
+            );
+            scoped
+                .limit_launch_reads(Blocks::new(128, 4, std::iter::once(3..4)).unwrap())
+                .unwrap();
+        }
+        let page = |at: usize| full.slice(at * 128..(at + 1) * 128).unwrap();
+        let queued = |at: usize, access| {
+            let mut lease = Lease::new(1);
+            lease
+                .enqueue(&Admission::begin(), [Request::from((page(at), access))])
+                .unwrap();
+            lease
+        };
+        let wakes = Arc::new(Wakes::default());
+        // A store queued on the read page before the launch does not delay its admission.
+        let store = queued(3, Read);
+        let mut arguments = Arguments::new(1, Arc::downgrade(&device));
+        arguments.bind(0, Argument::Write(scoped.slice(..).unwrap())).unwrap();
+        arguments.reserve(0);
+        arguments.acquire([]).unwrap();
+        drop(store);
+        for (at, read, write) in [(0, true, true), (1, false, false), (2, true, true), (3, true, false)] {
+            assert_eq!(Lease::acquire([(page(at), Read)]).is_ok(), read, "page {at}");
+            assert_eq!(Lease::acquire([(page(at), Write)]).is_ok(), write, "page {at}");
+        }
+        // Queued behind the launch, a store of the read page runs at once; a load of it and a store
+        // of the written page wait for the launch.
+        let (store, load, written) = (queued(3, Read), queued(3, Write), queued(1, Read));
+        assert_eq!(poll(&mut store.ready(), &wakes), std::task::Poll::Ready(Ok(())));
+        assert!(poll(&mut load.ready(), &wakes).is_pending());
+        assert!(poll(&mut written.ready(), &wakes).is_pending());
+        arguments.clear();
+        drop(store);
+        assert_eq!(poll(&mut load.ready(), &wakes), std::task::Poll::Ready(Ok(())));
+        assert_eq!(poll(&mut written.ready(), &wakes), std::task::Poll::Ready(Ok(())));
+        drop((load, written));
+        // A load queued on the read page before the launch runs first: the admission waits for it.
+        let load = queued(3, Write);
+        let (admitted, waited) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut arguments = Arguments::new(1, Arc::downgrade(&device));
+                arguments.bind(0, Argument::Write(scoped.slice(..).unwrap())).unwrap();
+                arguments.reserve(0);
+                arguments.acquire([]).unwrap();
+                admitted.send(()).unwrap();
+                arguments.clear();
+            });
+            assert!(waited.recv_timeout(Duration::from_millis(100)).is_err());
+            drop(load);
+            waited.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+    }
+
+    /// A launch holds each chip's own blocks on that chip alone: a copy on chip 0 of a block the launch
+    /// writes only on chip 1 neither delays its admission nor waits for it, and the same copy on chip
+    /// 1 waits for the launch and delays an admission queued behind it.
+    #[test]
+    fn holds_each_chip_apart() {
+        use crate::Access::{Read, Write};
+        use crate::Blocks;
+        use crate::buffer::Admission;
+        use crate::test::{Wakes, poll};
+        use std::sync::mpsc;
+        use std::task::Poll;
+        use std::time::Duration;
+        let device = Arc::new(crate::test::device(&[0, 1], 8));
+        let full = device.alloc(crate::memory::Kind::Dram, 512).unwrap();
+        let mut scoped = full.alias(..).unwrap();
+        let blocks = |runs: &[std::ops::Range<usize>]| Blocks::new(128, 4, runs.iter().cloned()).unwrap();
+        let one = || Blocks::new(128, 4, std::iter::once(1..2)).unwrap();
+        // SAFETY: the synthetic launch reads page 1 on chip 0 and writes it on chip 1.
+        unsafe {
+            assert!(scoped.limit_launch_chips(vec![(blocks(&[]), one())]).is_err());
+            let both = vec![(one(), one()), (one(), blocks(&[]))];
+            assert!(scoped.limit_launch_chips(both).is_err());
+            let parted = |parts: &[(usize, u32)]| Blocks::parted(128, 4, 4, [], parts.iter().copied()).unwrap();
+            let shared = vec![
+                (parted(&[(2, 0b0110)]), parted(&[(2, 0b0100)])),
+                (blocks(&[]), blocks(&[])),
+            ];
+            assert!(scoped.limit_launch_chips(shared).is_err());
+            let apart = vec![
+                (parted(&[(2, 0b0011)]), parted(&[(2, 0b1100)])),
+                (blocks(&[]), blocks(&[])),
+            ];
+            scoped.limit_launch_chips(apart).unwrap();
+            scoped
+                .limit_launch_chips(vec![(blocks(&[]), one()), (one(), blocks(&[]))])
+                .unwrap();
+        }
+        let page = |chip: usize| full.slice(128..256).unwrap().on(chip).unwrap();
+        let queued = |chip: usize, access| {
+            let mut lease = Lease::new(1);
+            lease
+                .enqueue(&Admission::begin(), [Request::from((page(chip), access))])
+                .unwrap();
+            lease
+        };
+        let launch = |admitted: &mpsc::Sender<()>| {
+            let mut arguments = Arguments::new(1, Arc::downgrade(&device));
+            arguments.bind(0, Argument::Write(scoped.slice(..).unwrap())).unwrap();
+            arguments.reserve(0);
+            arguments.acquire([]).unwrap();
+            admitted.send(()).unwrap();
+            arguments
+        };
+        let wakes = Arc::new(Wakes::default());
+        // A copy on chip 0 queued before the launch does not delay its admission.
+        let (admitted, waited) = mpsc::channel();
+        let store = queued(0, Read);
+        let mut arguments = std::thread::scope(|scope| {
+            let launched = scope.spawn(|| launch(&admitted));
+            waited.recv_timeout(Duration::from_secs(10)).unwrap();
+            launched.join().unwrap()
+        });
+        drop(store);
+        for (chip, read, write) in [(0, true, false), (1, false, false)] {
+            assert_eq!(Lease::acquire([(page(chip), Read)]).is_ok(), read, "chip {chip}");
+            assert_eq!(Lease::acquire([(page(chip), Write)]).is_ok(), write, "chip {chip}");
+        }
+        // Queued behind the launch, a copy on chip 0 runs at once and one on chip 1 waits for it.
+        let (other, own) = (queued(0, Read), queued(1, Read));
+        assert_eq!(poll(&mut other.ready(), &wakes), Poll::Ready(Ok(())));
+        assert!(poll(&mut own.ready(), &wakes).is_pending());
+        arguments.clear();
+        assert_eq!(poll(&mut own.ready(), &wakes), Poll::Ready(Ok(())));
+        drop((other, own));
+        // A copy on chip 1 queued before the launch runs first: the admission waits for it.
+        let store = queued(1, Read);
+        std::thread::scope(|scope| {
+            scope.spawn(|| launch(&admitted).clear());
+            assert!(waited.recv_timeout(Duration::from_millis(100)).is_err());
+            drop(store);
+            waited.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+    }
 
     /// Rebinding an operand cannot silently narrow the memory declared by the caller.
     #[test]

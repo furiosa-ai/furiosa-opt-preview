@@ -50,8 +50,9 @@ impl IndexMapping<'_> {
     pub fn domain(self) -> Result<Mapping, IndexPaddingError> {
         match self {
             Self::ByteOffsets(offsets) => {
-                ensure_unpadded(offsets)?;
-                Ok(offsets.clone().normalize())
+                let inner = peel_singleton_tiles(offsets);
+                ensure_unpadded(&inner).map_err(|_| IndexPaddingError { list: offsets.clone() })?;
+                Ok(inner.normalize())
             }
             Self::SpmPositions(index) => {
                 ensure_unpadded(index.element)?;
@@ -71,6 +72,36 @@ fn ensure_unpadded(list: &Mapping) -> Result<(), IndexPaddingError> {
         return Ok(());
     }
     Err(IndexPaddingError { list: list.clone() })
+}
+
+fn peel_singleton_tiles(mapping: &Mapping) -> Mapping {
+    let mut factors = Vec::new();
+    flatten_pairs(mapping, &mut factors);
+    factors
+        .into_iter()
+        .skip_while(|factor| is_singleton_pad(factor) || factor.normalize() == Mapping::identity())
+        .fold(Mapping::identity(), |acc, factor| acc.pair(factor.clone()))
+}
+
+fn flatten_pairs<'a>(mapping: &'a Mapping, out: &mut Vec<&'a Mapping>) {
+    match mapping {
+        Mapping::Pair { left, right } => {
+            flatten_pairs(left, out);
+            flatten_pairs(right, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn is_singleton_pad(mapping: &Mapping) -> bool {
+    match mapping {
+        Mapping::Padding {
+            inner,
+            kind: PaddingKind::Top,
+            ..
+        } => inner.normalize() == Mapping::identity() || is_singleton_pad(inner),
+        _ => false,
+    }
 }
 
 /// Why an SPM-resident indirect index cannot be consumed by indirect DMA.
@@ -164,9 +195,32 @@ mod tests {
         // The list keeps its own order; rebuilding it from `axes()` would not.
         let list = <m![V0, V1]>::to_value();
         assert_eq!(IndexMapping::ByteOffsets(&list).domain().unwrap(), list.normalize());
-        // Padding leaves cells no entry lives in, so it is refused rather than dropped.
-        let padded = <m![1 # 64, V0, V1]>::to_value();
-        assert!(IndexMapping::ByteOffsets(&padded).domain().is_err());
+        // Leading singleton `1 # N` Top tile padding peels to the inner list domain.
+        let tiled = <m![1 # 64, V0, V1]>::to_value();
+        assert_eq!(IndexMapping::ByteOffsets(&tiled).domain().unwrap(), list.normalize());
+        let nested = <m![1 # 4, 1 # 16, V0, V1]>::to_value();
+        assert_eq!(IndexMapping::ByteOffsets(&nested).domain().unwrap(), list.normalize());
+        let resized = <m![K = 1 # K, V0, V1]>::to_value();
+        assert_eq!(IndexMapping::ByteOffsets(&resized).domain().unwrap(), list.normalize());
+        let scalar = <m![1 # 64]>::to_value();
+        assert_eq!(
+            IndexMapping::ByteOffsets(&scalar).domain().unwrap(),
+            Mapping::identity()
+        );
+
+        // Inner, trailing, bottom, or non-singleton padding still fails with the original list.
+        for bad in [
+            <m![V0 # 4]>::to_value(),
+            <m![1 # 64, V0, V1 # 8]>::to_value(),
+            <m![V0, 1 # 64]>::to_value(),
+            <m![1 #{!} 64, V0, V1]>::to_value(),
+            <m![2 # 64, V0, V1]>::to_value(),
+        ] {
+            assert_eq!(
+                IndexMapping::ByteOffsets(&bad).domain(),
+                Err(IndexPaddingError { list: bad }),
+            );
+        }
     }
 
     /// A replicated list is one list, so a broadcast cluster contributes no domain axis, while a

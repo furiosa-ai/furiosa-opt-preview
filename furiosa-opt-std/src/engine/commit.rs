@@ -7,15 +7,16 @@
 use furiosa_mapping::*;
 use furiosa_opt_macro::primitive;
 
-use furiosa_opt_lower::{CommitInput, config_commit};
+use furiosa_opt_lower::{CommitInput, CommitPackedInput, config_commit, config_commit_packed};
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Cpu, Npu};
 use crate::constraints;
 use crate::context::*;
 use crate::engine::CanApplyCommit;
 use crate::scalar::*;
-use crate::tensor::memory::{DmTensor, DmTensorViewMut};
-use crate::tensor::tu::TuTensor;
+use crate::tensor::Tensor;
+use crate::tensor::memory::{DmTensor, DmTensorViewMut, HbmTensor};
+use crate::tensor::tu::{TuTensor, Written};
 
 // ANCHOR: commit_impl
 impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
@@ -24,7 +25,7 @@ impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: 
     /// Commits to data memory.
     #[primitive(TuTensor::commit)]
     pub fn commit<Element: M>(self) -> DmTensor<D, Chip, Cluster, Slice, Element, B> {
-        verify_commit::<D, Time, Packet, Element>();
+        verify_commit_from::<P, D, Time, Packet, Element>();
         DmTensor::from_parts(self.inner.transpose(false))
     }
 
@@ -33,10 +34,29 @@ impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: 
     pub fn commit_view<DstSlice: M, Element: M>(
         self,
         mut dst: DmTensorViewMut<'l, D, Chip, Cluster, DstSlice, Element, B>,
-    ) {
+    ) where
+        D: MaterializableScalar,
+    {
         constraints::assert_slice_preserved::<Slice, DstSlice>();
-        verify_commit::<D, Time, Packet, Element>();
-        dst.inner.transpose(self.inner.view(), false);
+        verify_commit_from::<P, D, Time, Packet, Element>();
+        let stream = match &self.written {
+            None => self.inner,
+            Some(Written(flits)) => {
+                // A filtered slice writes its flits up to its last kept element; the rest keep the
+                // destination's values.
+                let current: Tensor<D, Self::Mapping, B> = dst.inner.read().transpose(false);
+                let mut merged = current.into_vec();
+                let per_slice = Time::SIZE * Packet::SIZE;
+                let values = self.inner.into_vec();
+                for (slice, &flits) in flits.iter().enumerate() {
+                    let start = slice * per_slice;
+                    let end = start + (flits * Packet::SIZE).min(per_slice);
+                    merged[start..end].copy_from_slice(&values[start..end]);
+                }
+                Tensor::from_vec(merged)
+            }
+        };
+        dst.inner.transpose(stream.view(), false);
     }
 
     /// Commits the live prefix of a Time axis, clamped to its static capacity.
@@ -47,6 +67,10 @@ impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: 
         count: usize,
     ) {
         constraints::assert_slice_preserved::<Slice, DstSlice>();
+        assert!(
+            !P::PACKED,
+            "a packed stream lands whole: commit_prefix takes no packed stream"
+        );
         verify_commit::<D, Time, Packet, Element>();
         for row in 0..count.min(Row::SIZE) {
             dst.inner
@@ -56,7 +80,136 @@ impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: 
         }
     }
 }
+
+impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
+    TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, Cpu>
+{
+    /// Commits a per-cluster live prefix of a Time axis, clamped to its static capacity.
+    #[primitive(TuTensor::commit_prefix_cluster)]
+    pub fn commit_prefix_cluster<Row: M, DstSlice: M, Element: M, Lengths: M>(
+        self,
+        mut dst: DmTensorViewMut<'l, D, Chip, Cluster, DstSlice, Element, Cpu>,
+        counts: &HbmTensor<i32, Chip, Lengths, Cpu>,
+    ) {
+        verify_commit_prefix_cluster::<P, D, Cluster, Slice, DstSlice, Time, Packet, Element, Lengths>();
+        let counts = counts.view().to_vec();
+        let chip_live = Chip::SIZE > 1 && !Chip::to_value().is_broadcast();
+        let chips = if chip_live { Chip::SIZE } else { 1 };
+        for chip in 0..chips {
+            for cluster in 0..Cluster::SIZE {
+                let count = usize::try_from(counts[chip * Cluster::SIZE + cluster])
+                    .unwrap_or(0)
+                    .min(Row::SIZE);
+                for row in 0..count {
+                    match (chip_live, Cluster::SIZE > 1) {
+                        (true, true) => dst
+                            .inner
+                            .reborrow()
+                            .tile_derived::<Chip, 1>(chip)
+                            .tile_derived::<Cluster, 1>(cluster)
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(
+                                self.inner
+                                    .view()
+                                    .tile_derived::<Chip, 1>(chip)
+                                    .tile_derived::<Cluster, 1>(cluster)
+                                    .tile_derived::<Row, 1>(row),
+                                false,
+                            ),
+                        (true, false) => dst
+                            .inner
+                            .reborrow()
+                            .tile_derived::<Chip, 1>(chip)
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(
+                                self.inner
+                                    .view()
+                                    .tile_derived::<Chip, 1>(chip)
+                                    .tile_derived::<Row, 1>(row),
+                                false,
+                            ),
+                        (false, true) => dst
+                            .inner
+                            .reborrow()
+                            .tile_derived::<Cluster, 1>(cluster)
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(
+                                self.inner
+                                    .view()
+                                    .tile_derived::<Cluster, 1>(cluster)
+                                    .tile_derived::<Row, 1>(row),
+                                false,
+                            ),
+                        (false, false) => dst
+                            .inner
+                            .reborrow()
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(self.inner.view().tile_derived::<Row, 1>(row), false),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
+    TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, Npu>
+{
+    /// Commits a per-cluster live prefix of a Time axis on the device.
+    #[primitive(TuTensor::commit_prefix_cluster)]
+    pub fn commit_prefix_cluster<Row: M, DstSlice: M, Element: M, Lengths: M>(
+        self,
+        _dst: DmTensorViewMut<'l, D, Chip, Cluster, DstSlice, Element, Npu>,
+        _counts: &HbmTensor<i32, Chip, Lengths, Npu>,
+    ) {
+        verify_commit_prefix_cluster::<P, D, Cluster, Slice, DstSlice, Time, Packet, Element, Lengths>();
+        panic!("a per-cluster prefix is read on the device, not by the host")
+    }
+}
 // ANCHOR_END: commit_impl
+
+fn verify_commit_prefix_cluster<
+    P: CanApplyCommit,
+    D: Scalar,
+    Cluster: M,
+    Slice: M,
+    DstSlice: M,
+    Time: M,
+    Packet: M,
+    Element: M,
+    Lengths: M,
+>() {
+    constraints::assert_slice_preserved::<Slice, DstSlice>();
+    assert!(
+        !P::PACKED,
+        "a packed stream lands whole: commit_prefix_cluster takes no packed stream"
+    );
+    assert!(
+        Cluster::SIZE == 1 || !Cluster::to_value().is_broadcast(),
+        "per-cluster prefix requires a non-broadcast Cluster axis"
+    );
+    assert!(
+        Lengths::to_value().has_no_padding() && Lengths::SIZE == Cluster::SIZE,
+        "per-cluster prefix counts must hold one unpadded i32 per cluster"
+    );
+    verify_commit::<D, Time, Packet, Element>();
+}
+
+/// Validates the Commit engine for a stream from position `P`: a packed stream lands back to back
+/// ([`config_commit_packed`]), any other is placed by [`verify_commit`].
+fn verify_commit_from<P: CanApplyCommit, D: Scalar, InTime: M, InPacket: M, Element: M>() {
+    if P::PACKED {
+        config_commit_packed(CommitPackedInput {
+            in_time: InTime::to_value(),
+            kept: InPacket::to_value(),
+            element: Element::to_value(),
+            element_bits: D::BITS,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    } else {
+        verify_commit::<D, InTime, InPacket, Element>();
+    }
+}
 
 /// Validates the Commit engine and synthesizes the write config via [`config_commit`], panicking
 /// with the commit error on failure. The resolved descriptors are not consumed yet, so they're

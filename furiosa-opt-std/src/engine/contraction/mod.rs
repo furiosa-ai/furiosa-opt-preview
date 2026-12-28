@@ -185,6 +185,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }

@@ -2,6 +2,62 @@
 
 use furiosa_opt_std::prelude::*;
 
+axes![Batch = 2, Entry = 64, Target = 160, Payload = 128];
+
+/// Writes only each batch's live entries and preserves every other destination.
+#[device(chip = 1)]
+pub fn scatter_prefix(
+    device: &mut Device,
+    data: &HbmTensor<bf16, m![1], m![Batch, Entry, Payload]>,
+    index: &HbmTensor<i32, m![1], m![Batch, Entry]>,
+    lengths: &HbmTensor<i32, m![1], m![Batch]>,
+    output: &mut HbmTensor<bf16, m![1], m![Target, Payload]>,
+) {
+    let data: DmTensor<bf16, m![1], m![1 # 2], m![1 # 256], m![Batch, Entry, Payload]> = data.to_dm(&mut device.tdma);
+    output
+        .view_mut()
+        .scatter::<m![Target], m![Payload]>()
+        .by_byte_offsets(index.view())
+        .prefix::<m![Entry], _>(lengths, 0)
+        .from_dm_view(&mut device.tdma, data.view());
+}
+
+/// Writes each batch's entries below its length counted from an offset of one.
+#[device(chip = 1)]
+pub fn scatter_prefix_offset(
+    device: &mut Device,
+    data: &HbmTensor<bf16, m![1], m![Batch, Entry, Payload]>,
+    index: &HbmTensor<i32, m![1], m![Batch, Entry]>,
+    lengths: &HbmTensor<i32, m![1], m![Batch]>,
+    output: &mut HbmTensor<bf16, m![1], m![Target, Payload]>,
+) {
+    let data: DmTensor<bf16, m![1], m![1 # 2], m![1 # 256], m![Batch, Entry, Payload]> = data.to_dm(&mut device.tdma);
+    output
+        .view_mut()
+        .scatter::<m![Target], m![Payload]>()
+        .by_byte_offsets(index.view())
+        .prefix::<m![Entry], _>(lengths, 1)
+        .from_dm_view(&mut device.tdma, data.view());
+}
+
+/// Writes each batch's entries in whole groups of four, its length counting groups.
+#[device(chip = 1)]
+pub fn scatter_prefix_groups(
+    device: &mut Device,
+    data: &HbmTensor<bf16, m![1], m![Batch, Entry, Payload]>,
+    index: &HbmTensor<i32, m![1], m![Batch, Entry]>,
+    lengths: &HbmTensor<i32, m![1], m![Batch]>,
+    output: &mut HbmTensor<bf16, m![1], m![Target, Payload]>,
+) {
+    let data: DmTensor<bf16, m![1], m![1 # 2], m![1 # 256], m![Batch, Entry, Payload]> = data.to_dm(&mut device.tdma);
+    output
+        .view_mut()
+        .scatter::<m![Target], m![Payload]>()
+        .by_byte_offsets(index.view())
+        .prefix::<m![Entry / 4], _>(lengths, 0)
+        .from_dm_view(&mut device.tdma, data.view());
+}
+
 axes![
     A = 2,     // Payload axis outside the gather key
     K = 512,   // Scatter key

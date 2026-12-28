@@ -9,7 +9,7 @@ use crate::{
         stage::markers::Way,
         stash_slot::{Fresh, Occupied, Spent, StashState},
     },
-    tensor::Tensor,
+    tensor::{Tensor, tu::Written},
 };
 
 /// VE state that tracks stash and ALU usage. `Stash` is one of the stash-slot states ([`Fresh`] /
@@ -23,6 +23,8 @@ pub struct VeState<Stash: StashState> {
     pub(crate) stash: Stash,
     /// Set of ALUs that have been used.
     pub(crate) used_alus: HashSet<RngdAlu>,
+    /// The flits each slice writes once a filter compacts the stream.
+    pub(crate) written: Option<Written>,
 }
 
 impl<Stash: StashState> VeState<Stash> {
@@ -46,6 +48,7 @@ impl<D: VeScalar, StashMapping: M, const W: Way> VeState<Occupied<D, StashMappin
         VeState {
             stash: Spent,
             used_alus: self.used_alus,
+            written: self.written,
         }
     }
 }
@@ -56,6 +59,7 @@ impl VeState<Fresh> {
         Self {
             stash: Fresh,
             used_alus: HashSet::new(),
+            written: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl VeState<Fresh> {
         VeState {
             stash: Occupied::new(data.clone()),
             used_alus: self.used_alus,
+            written: self.written,
         }
     }
 
@@ -78,6 +83,7 @@ impl VeState<Fresh> {
         VeState {
             stash: Spent,
             used_alus: self.used_alus,
+            written: self.written,
         }
     }
 

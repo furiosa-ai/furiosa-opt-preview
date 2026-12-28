@@ -45,8 +45,9 @@ enum TableSource<'l, D: Scalar, Chip: M, Element: M, B: Backend> {
     Window(Vec<HbmTensorView<'l, D, Chip, Element, B>>),
 }
 
+/// Runtime lengths that shorten each batch of an indexed transfer.
 #[derive(Debug)]
-struct BatchPrefix<'l, B: Backend> {
+pub(super) struct BatchPrefix<'l, B: Backend> {
     lengths: PrefixLengths<'l, B>,
     batch: Mapping,
     sparse: Mapping,
@@ -59,6 +60,55 @@ enum PrefixLengths<'l, B: Backend> {
     Spm(B::Storage<i32>),
 }
 
+pub(super) enum LoadedLengths<'a, B: Backend> {
+    Hbm(B::Storage<i32>),
+    Spm(&'a B::Storage<i32>),
+}
+
+impl<'l, B: Backend> BatchPrefix<'l, B> {
+    /// Counts positions along `Sparse` from `offset`, one length per `Chip` and `Lengths` batch.
+    pub(super) fn new<Chip: M, Lengths: M, Sparse: M>(
+        lengths: &'l HbmTensor<i32, Chip, Lengths, B>,
+        offset: i32,
+    ) -> Self {
+        Self {
+            lengths: PrefixLengths::Hbm(lengths.memory()),
+            batch: Pair::<Chip, Lengths>::to_value(),
+            sparse: Sparse::to_value(),
+            offset,
+        }
+    }
+
+    pub(super) fn new_spm<Chip: M, Lengths: M, Sparse: M>(lengths: B::Storage<i32>, offset: i32) -> Self {
+        Self {
+            lengths: PrefixLengths::Spm(lengths),
+            batch: Pair::<Chip, Lengths>::to_value(),
+            sparse: Sparse::to_value(),
+            offset,
+        }
+    }
+
+    pub(super) fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> LoadedLengths<'_, B> {
+        match &self.lengths {
+            PrefixLengths::Hbm(slice) => LoadedLengths::Hbm(dma.load::<i32>(slice.clone())),
+            PrefixLengths::Spm(storage) => LoadedLengths::Spm(storage),
+        }
+    }
+
+    /// The prefix the backend applies, over `lengths` as [`Self::read`] returned them.
+    pub(super) fn with<'a>(&self, lengths: &'a LoadedLengths<'a, B>) -> crate::backend::Prefix<'a, B::Storage<i32>> {
+        let lengths = match lengths {
+            LoadedLengths::Hbm(storage) => storage,
+            LoadedLengths::Spm(storage) => storage,
+        };
+        crate::backend::Prefix {
+            lengths,
+            batch: self.batch.clone(),
+            sparse: self.sparse.clone(),
+            offset: self.offset,
+        }
+    }
+}
 impl<'l, D: Scalar, Chip: M, Element: M, B: Backend> HbmTensorView<'l, D, Chip, Element, B> {
     /// Starts a staged gather of fixed payloads from a native byte allocation.
     /// Byte offsets supplied to the plan must select aligned windows within its actual capacity.
@@ -422,12 +472,7 @@ where
     /// Limits each batch's sparse positions by its own runtime length.
     #[primitive(GatherPlan::prefix)]
     pub fn prefix<Sparse: M, Lengths: M>(mut self, lengths: &'l HbmTensor<i32, Chip, Lengths, B>, offset: i32) -> Self {
-        self.table.prefix = Some(BatchPrefix {
-            lengths: PrefixLengths::Hbm(lengths.memory()),
-            batch: Pair::<Chip, Lengths>::to_value(),
-            sparse: Sparse::to_value(),
-            offset,
-        });
+        self.table.prefix = Some(BatchPrefix::new::<Chip, Lengths, Sparse>(lengths, offset));
         self
     }
 
@@ -448,12 +493,7 @@ where
             "SPM prefix lengths must reside on PE 0 or be broadcast across PEs, got {pe}"
         );
         let flat: Tensor<i32, Pair<Chip, Lengths>, B> = lengths.inner.transpose(true);
-        self.table.prefix = Some(BatchPrefix {
-            lengths: PrefixLengths::Spm(flat.inner),
-            batch: Pair::<Chip, Lengths>::to_value(),
-            sparse: Sparse::to_value(),
-            offset,
-        });
+        self.table.prefix = Some(BatchPrefix::new_spm::<Chip, Lengths, Sparse>(flat.inner, offset));
         self
     }
 
@@ -502,14 +542,7 @@ where
             ),
         };
         let index = self.index.tensor.read(dma);
-        let loaded_lengths = self.table.prefix.as_ref().and_then(|prefix| match &prefix.lengths {
-            PrefixLengths::Hbm(slice) => Some(dma.load::<i32>(slice.clone())),
-            PrefixLengths::Spm(_) => None,
-        });
-        let lengths = self.table.prefix.as_ref().map(|prefix| match &prefix.lengths {
-            PrefixLengths::Hbm(_) => loaded_lengths.as_ref().expect("HBM prefix lengths loaded"),
-            PrefixLengths::Spm(storage) => storage,
-        });
+        let lengths = self.table.prefix.as_ref().map(|prefix| prefix.read(dma));
         let mut output = DmTensor::from_parts(Tensor::zeroed());
         B::gather_table::<D, m![{ Chip }, { Cluster }, { Slice }, { Element }], Source::Axes>(
             &storage,
@@ -522,14 +555,12 @@ where
                 domain: &self.index.domain,
                 prefix,
                 unit: self.index.unit,
-                batch_prefix: self.table.prefix.as_ref().zip(lengths).map(|(prefix, lengths)| {
-                    crate::backend::GatherPrefix {
-                        lengths,
-                        batch: prefix.batch.clone(),
-                        sparse: prefix.sparse.clone(),
-                        offset: prefix.offset,
-                    }
-                }),
+                batch_prefix: self
+                    .table
+                    .prefix
+                    .as_ref()
+                    .zip(lengths.as_ref())
+                    .map(|(prefix, lengths)| prefix.with(lengths)),
             },
         );
         output

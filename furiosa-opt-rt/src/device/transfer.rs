@@ -63,12 +63,37 @@ impl Device {
         self.transfer(Direction::Read, pairs)
     }
 
-    fn transfer(&self, direction: Direction, pairs: SmallVec<[Pair<'_>; 4]>) -> Transfer {
-        let context = TransferContext {
-            driver: Arc::clone(&self.driver),
-            allocator: Arc::clone(&self.allocator),
-            work: self.work(),
+    /// Submits a copy of shared device views into exclusive device views on the same chips, which moves
+    /// once the launches and transfers admitted before it that conflict with it ended. Mismatched
+    /// lengths or chips fail with `Invalid`, and conflicts between the pairs with `Busy`.
+    pub fn copy<'a>(&self, pairs: impl IntoIterator<Item = (BufferSlice<'a>, BufferSliceMut<'a>)>) -> Transfer {
+        let pairs = (pairs.into_iter())
+            .map(|(source, destination)| CopyPair {
+                source,
+                destination: destination.0,
+            })
+            .collect::<SmallVec<[_; 4]>>();
+        let context = self.context();
+        let submit = || {
+            let pieces = context.plan_copy(&pairs)?;
+            if pieces.is_empty() {
+                return Ok(Outcome::Ended(Some(
+                    self.driver.poison.get().cloned().map_or(Ok(()), Err),
+                )));
+            }
+            self.driver.pdma()?;
+            let leases = context.acquire_copy(&pieces)?;
+            let retained = pairs.iter().map(CopyPair::retain).collect::<Vec<_>>();
+            Ok(self.enqueue(async move {
+                let pairs = retained.iter().map(RetainedCopy::pair).collect::<SmallVec<[_; 4]>>();
+                context.run_copy(&pairs, leases).await
+            }))
         };
+        Transfer(submit().unwrap_or_else(|error| Outcome::Ended(Some(Err(error)))))
+    }
+
+    fn transfer(&self, direction: Direction, pairs: SmallVec<[Pair<'_>; 4]>) -> Transfer {
+        let context = self.context();
         let submit = || {
             if direction == Direction::Write
                 && pairs.iter().map(|pair| pair.host.len()).sum::<usize>() <= MMIO_WRITE_LIMIT
@@ -90,23 +115,38 @@ impl Device {
                 }
             }
             let retained = pairs.iter().map(Pair::retain).collect::<Vec<_>>();
-            let report = Arc::new(Mutex::new(Report::default()));
-            let completed = Arc::clone(&report);
-            self.transfers.enqueue(async move {
+            Ok(self.enqueue(async move {
                 let pairs = retained.iter().map(Retained::pair).collect::<SmallVec<[_; 4]>>();
-                let result = context.run(direction, &pairs, slots).await;
-                let mut report = completed.lock().unwrap();
-                report.result = Some(result);
-                let waker = report.waker.take();
-                drop(report);
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
-            });
-            self.work().complete(Contention::Wait);
-            Ok(Outcome::Running(report))
+                context.run(direction, &pairs, slots).await
+            }))
         };
         Transfer(submit().unwrap_or_else(|error| Outcome::Ended(Some(Err(error)))))
+    }
+
+    fn context(&self) -> TransferContext {
+        TransferContext {
+            driver: Arc::clone(&self.driver),
+            allocator: Arc::clone(&self.allocator),
+            work: self.work(),
+        }
+    }
+
+    /// Has the device's worker run `job` to its end, whether or not anyone observes it.
+    fn enqueue(&self, job: impl Future<Output = Result<()>> + Send + 'static) -> Outcome {
+        let report = Arc::new(Mutex::new(Report::default()));
+        let completed = Arc::clone(&report);
+        self.transfers.enqueue(async move {
+            let result = job.await;
+            let mut report = completed.lock().unwrap();
+            report.result = Some(result);
+            let waker = report.waker.take();
+            drop(report);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+        self.work().complete(Contention::Wait);
+        Outcome::Running(report)
     }
 }
 
@@ -508,6 +548,167 @@ impl TransferContext {
         let chips = view.chip_mask();
         Ok((0..usize::from(self.topology().chips)).filter(move |chip| chips & (1 << chip) != 0))
     }
+
+    fn plan_copy<'a>(&self, pairs: &'a [CopyPair<'a>]) -> Result<SmallVec<[CopyPiece<'a>; 8]>> {
+        let mut accesses = SmallVec::<[(BufferSlice<'a>, Access); 8]>::new();
+        let mut pieces = SmallVec::new();
+        for pair in pairs {
+            let chips = self.copy_pieces(pair)?;
+            for access in [(pair.source, Access::Read), (pair.destination, Access::Write)] {
+                if accesses.iter().any(|&prior| copy_conflicts(prior, access)) {
+                    return Err(Error::Busy);
+                }
+                accesses.push(access);
+            }
+            if pair.source.is_empty() {
+                continue;
+            }
+            for chip in chips {
+                pieces.push(CopyPiece {
+                    chip,
+                    source: pair.source.on(chip)?,
+                    destination: pair.destination.on(chip)?,
+                    stripes: self.stripes(pair.source.len()),
+                });
+            }
+        }
+        Ok(pieces)
+    }
+
+    fn copy_pieces(&self, pair: &CopyPair<'_>) -> Result<impl Iterator<Item = usize> + use<>> {
+        if !pair.source.buffer().belongs_to(&self.allocator) || !pair.destination.buffer().belongs_to(&self.allocator) {
+            return Err(Error::ForeignBuffer);
+        }
+        if pair.source.kind() == Kind::Sram || pair.destination.kind() == Kind::Sram {
+            return Err(Error::Invalid("the host cannot transfer SRAM".into()));
+        }
+        if pair.source.len() != pair.destination.len() {
+            return Err(Error::Invalid(format!(
+                "source ({} bytes) and destination ({} bytes) lengths do not match",
+                pair.source.len(),
+                pair.destination.len(),
+            )));
+        }
+        if pair.source.chip_mask() != pair.destination.chip_mask() {
+            return Err(Error::Invalid("source and destination chips do not match".into()));
+        }
+        let chips = pair.source.chip_mask();
+        Ok((0..usize::from(self.topology().chips)).filter(move |chip| chips & (1 << chip) != 0))
+    }
+
+    fn acquire_copy(&self, pieces: &[CopyPiece<'_>]) -> Result<Vec<Lease>> {
+        let admission = Admission::begin();
+        let mut leases = Vec::new();
+        let mut entries = SLOT;
+        for piece in pieces {
+            if entries + piece.stripes > SLOT {
+                leases.push(Lease::new(SLOT * 2));
+                entries = 0;
+            }
+            entries += piece.stripes;
+            leases.last_mut().expect("a piece creates its slot").enqueue(
+                &admission,
+                [
+                    Request::from((piece.source, Access::Read)),
+                    Request::from((piece.destination, Access::Write)),
+                ],
+            )?;
+        }
+        Ok(leases)
+    }
+
+    async fn run_copy(&self, pairs: &[CopyPair<'_>], access: Vec<Lease>) -> Result<()> {
+        let pieces = self.plan_copy(pairs)?;
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        let mut access = access.into_iter();
+        let lease = access.next().expect("planned slot");
+        self.work.collect(Contention::Wait);
+        lease.ready().await?;
+        let clusters = Topology {
+            chips: 1,
+            ..self.topology()
+        }
+        .clusters();
+        let mut transfer = self.driver.dma.acquire().await?;
+        transfer.hold(lease);
+        let mut entries = 0;
+        for piece in &pieces {
+            if entries + piece.stripes > SLOT {
+                transfer.submit().await?;
+                let lease = access.next().expect("planned slot");
+                lease.ready().await?;
+                transfer = self.driver.dma.acquire().await?;
+                transfer.hold(lease);
+                entries = 0;
+            }
+            entries += piece.stripes;
+            let chip = &self.driver.chips[piece.chip];
+            let size = piece.source.len();
+            let src = chip.base + piece.source.addr() as u64;
+            let dst = chip.base + piece.destination.addr() as u64;
+            let share = size.div_ceil(piece.stripes).next_multiple_of(4096).max(1);
+            for (stripe, start) in (0..size).step_by(share).enumerate() {
+                let cluster = piece.chip * clusters + stripe % clusters;
+                let len = share.min(size - start) as u64;
+                transfer.push(Route::Cluster(Copy::device(
+                    cluster,
+                    src + start as u64,
+                    dst + start as u64,
+                    len,
+                )));
+            }
+        }
+        transfer.submit().await
+    }
+}
+
+struct CopyPair<'a> {
+    source: BufferSlice<'a>,
+    destination: BufferSlice<'a>,
+}
+
+impl CopyPair<'_> {
+    fn retain(&self) -> RetainedCopy {
+        RetainedCopy {
+            source: self.source.retain(),
+            destination: self.destination.retain(),
+            chips: self.source.chip_mask(),
+        }
+    }
+}
+
+struct RetainedCopy {
+    source: crate::Buffer,
+    destination: crate::Buffer,
+    chips: u8,
+}
+
+impl RetainedCopy {
+    fn pair(&self) -> CopyPair<'_> {
+        CopyPair {
+            source: (self.source.slice(..).expect("a buffer holds its own range")).selecting(self.chips),
+            destination: (self.destination.slice(..).expect("a buffer holds its own range")).selecting(self.chips),
+        }
+    }
+}
+
+struct CopyPiece<'a> {
+    chip: usize,
+    source: BufferSlice<'a>,
+    destination: BufferSlice<'a>,
+    stripes: usize,
+}
+
+fn copy_conflicts(left: (BufferSlice<'_>, Access), right: (BufferSlice<'_>, Access)) -> bool {
+    (left.1 == Access::Write || right.1 == Access::Write)
+        && !left.0.is_empty()
+        && !right.0.is_empty()
+        && left.0.same_allocation(&right.0)
+        && left.0.chip_mask() & right.0.chip_mask() != 0
+        && left.0.addr() < right.0.addr() + right.0.len()
+        && right.0.addr() < left.0.addr() + left.0.len()
 }
 
 /// One pair of a transfer: device bytes and the host bytes they move to or from.
@@ -829,5 +1030,156 @@ mod tests {
             context.pieces(&foreign.slice(..).unwrap(), 16),
             Err(Error::ForeignBuffer)
         ));
+    }
+
+    /// A device copy validates extents, chip selection, SRAM, foreign buffers, and intra-batch conflicts before running.
+    #[test]
+    fn validates_copy_pairs_and_conflicts() {
+        let mut context = Context::from_waker(Waker::noop());
+        let device = crate::test::device(&[0, 1], 8);
+        let src = device.alloc(Kind::Dram, 64).unwrap();
+        let mut dst = device.alloc(Kind::Dram, 64).unwrap();
+        let mut dst_other = device.alloc(Kind::Dram, 64).unwrap();
+        let sram = device.alloc(Kind::Sram, 64).unwrap();
+        let foreign = crate::test::allocator(0..512, 512).alloc(Kind::Dram, 64).unwrap();
+
+        assert_eq!(
+            std::pin::pin!(device.copy(std::iter::empty())).poll(&mut context),
+            Poll::Ready(Ok(()))
+        );
+        assert_eq!(
+            std::pin::pin!(device.copy([(src.slice(0..0).unwrap(), dst.slice_mut(0..0).unwrap())])).poll(&mut context),
+            Poll::Ready(Ok(()))
+        );
+        assert!(matches!(
+            std::pin::pin!(device.copy([(src.slice(..32).unwrap(), dst.slice_mut(..16).unwrap())])).poll(&mut context),
+            Poll::Ready(Err(Error::Invalid(_)))
+        ));
+        assert!(matches!(
+            std::pin::pin!(device.copy([(
+                src.slice(..).unwrap().on(0).unwrap(),
+                dst.slice_mut(..).unwrap().on(1).unwrap()
+            )]))
+            .poll(&mut context),
+            Poll::Ready(Err(Error::Invalid(_)))
+        ));
+        assert!(matches!(
+            std::pin::pin!(device.copy([(sram.slice(..).unwrap(), dst.slice_mut(..).unwrap())])).poll(&mut context),
+            Poll::Ready(Err(Error::Invalid(_)))
+        ));
+        assert_eq!(
+            std::pin::pin!(device.copy([(foreign.slice(..).unwrap(), dst.slice_mut(..).unwrap())])).poll(&mut context),
+            Poll::Ready(Err(Error::ForeignBuffer))
+        );
+        let mut alias = src.alias(..).unwrap();
+        assert_eq!(
+            std::pin::pin!(device.copy([(src.slice(..32).unwrap(), alias.slice_mut(16..48).unwrap())]))
+                .poll(&mut context),
+            Poll::Ready(Err(Error::Busy))
+        );
+        let mut dst_alias = dst.alias(..).unwrap();
+        assert_eq!(
+            std::pin::pin!(device.copy([
+                (src.slice(..32).unwrap(), dst.slice_mut(..32).unwrap()),
+                (src.slice(32..).unwrap(), dst_alias.slice_mut(16..48).unwrap()),
+            ]))
+            .poll(&mut context),
+            Poll::Ready(Err(Error::Busy))
+        );
+        assert_eq!(
+            std::pin::pin!(device.copy([
+                (src.slice(..32).unwrap(), dst.slice_mut(..32).unwrap()),
+                (dst_alias.slice(..32).unwrap(), dst_other.slice_mut(..32).unwrap()),
+            ]))
+            .poll(&mut context),
+            Poll::Ready(Err(Error::Busy))
+        );
+        assert!(Lease::acquire([(src.slice(..).unwrap(), Access::Write)]).is_ok());
+        assert!(Lease::acquire([(dst.slice(..).unwrap(), Access::Write)]).is_ok());
+    }
+
+    /// A device copy without firmware PDMA is refused as unsupported; empty copies still succeed.
+    #[test]
+    fn rejects_copy_without_firmware_dma() {
+        let mut context = Context::from_waker(Waker::noop());
+        let (device, _file) = crate::test::unreserved(&[0], 8);
+        let src = device.alloc(Kind::Dram, 64).unwrap();
+        let mut dst = device.alloc(Kind::Dram, 64).unwrap();
+        assert_eq!(
+            std::pin::pin!(device.copy(std::iter::empty())).poll(&mut context),
+            Poll::Ready(Ok(()))
+        );
+        assert_eq!(
+            std::pin::pin!(device.copy([(src.slice(..).unwrap(), dst.slice_mut(..).unwrap())])).poll(&mut context),
+            Poll::Ready(Err(Error::Unsupported(crate::driver::NO_FIRMWARE_DMA.into())))
+        );
+    }
+
+    /// A device copy submits on cluster mailboxes, waits behind earlier conflicting work, and completes unobserved.
+    #[test]
+    fn copies_device_slices_and_orders_after_prior_writes() {
+        let mut context = Context::from_waker(Waker::noop());
+        let (device, files) = crate::test::clusters(8, 4096);
+        let src = device.alloc(Kind::Dram, 64).unwrap();
+        let mut dst = device.alloc(Kind::Dram, 64).unwrap();
+        let mut dst2 = device.alloc(Kind::Dram, 64).unwrap();
+        let earlier = Lease::acquire([(src.slice(..).unwrap(), Access::Write)]).unwrap();
+
+        let mut copy = Box::pin(device.copy([
+            (src.slice(..).unwrap(), dst.slice_mut(..).unwrap()),
+            (src.slice(..).unwrap(), dst2.slice_mut(..).unwrap()),
+        ]));
+        assert!(copy.as_mut().poll(&mut context).is_pending());
+        assert!(device.driver.mailboxes.lock().unwrap()[0].idle());
+
+        let mut synchronized = Box::pin(device.synchronize());
+        drop(copy);
+        assert!(synchronized.as_mut().poll(&mut context).is_pending());
+
+        drop(earlier);
+        device.work().complete(Contention::Wait);
+        assert!(!device.driver.mailboxes.lock().unwrap()[0].idle());
+
+        crate::test::respond(
+            &files[0],
+            &[
+                (1, furiosa_opt_ipc::Answer(Ok(()))),
+                (2, furiosa_opt_ipc::Answer(Ok(()))),
+            ],
+        );
+        while !device.work().complete(Contention::Wait) {}
+        assert_eq!(synchronized.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+        assert!(Lease::acquire([(src.slice(..).unwrap(), Access::Write)]).is_ok());
+        assert!(Lease::acquire([(dst.slice(..).unwrap(), Access::Write)]).is_ok());
+        assert!(Lease::acquire([(dst2.slice(..).unwrap(), Access::Write)]).is_ok());
+    }
+
+    /// A failed device copy poisons its destination allocation while keeping its source readable.
+    #[test]
+    fn poisons_only_destination_on_failed_copy() {
+        let mut context = Context::from_waker(Waker::noop());
+        let (device, files) = crate::test::clusters(8, 4096);
+        let src = device.alloc(Kind::Dram, 64).unwrap();
+        let mut dst = device.alloc(Kind::Dram, 64).unwrap();
+
+        let mut copy = Box::pin(device.copy([(src.slice(..).unwrap(), dst.slice_mut(..).unwrap())]));
+        assert!(copy.as_mut().poll(&mut context).is_pending());
+
+        let failure = furiosa_opt_ipc::Failure::new(furiosa_opt_ipc::Status::BadArgs, "copy failed");
+        crate::test::respond(&files[0], &[(1, furiosa_opt_ipc::Answer::<()>(Err(failure)))]);
+        while !device.work().complete(Contention::Wait) {}
+        assert!(matches!(
+            copy.as_mut().poll(&mut context),
+            Poll::Ready(Err(Error::Device(_)))
+        ));
+        drop(copy);
+        assert_eq!(
+            std::pin::pin!(src.slice(..).unwrap().ready(Access::Read)).poll(&mut context),
+            Poll::Ready(Ok(()))
+        );
+        assert_eq!(
+            std::pin::pin!(dst.slice(..).unwrap().ready(Access::Read)).poll(&mut context),
+            Poll::Ready(Err(Error::Poisoned))
+        );
     }
 }

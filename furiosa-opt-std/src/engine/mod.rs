@@ -239,7 +239,10 @@ pub trait CanApplyCommitValidCountPack: Position {}
 ///
 /// Only positions with a flit-normalized (32-byte) packet can commit — the
 /// pre-Collect stages (`Begin`, `Fetch`, `Switch`) are excluded.
-pub trait CanApplyCommit: Position {}
+pub trait CanApplyCommit: Position {
+    /// Whether the stream lands back to back, its packets cut to their kept elements.
+    const PACKED: bool = false;
+}
 
 impl CanApplyFetch for PositionBegin {}
 
@@ -339,4 +342,6 @@ impl CanApplyCommitValidCountPack for PositionCommitTrim {}
 
 impl CanApplyCommit for PositionCommitTrim {}
 impl CanApplyCommit for PositionCommitCast {}
-impl CanApplyCommit for PositionCommitValidCountPack {}
+impl CanApplyCommit for PositionCommitValidCountPack {
+    const PACKED: bool = true;
+}

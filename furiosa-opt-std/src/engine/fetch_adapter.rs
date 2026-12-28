@@ -11,13 +11,11 @@
 //! or Collect without any adapter call. Each downstream stage accepts every
 //! earlier stage's tensor as input (mask can chain into table-lookup,
 //! table-lookup into cast, and so on).
-//!
-//! `fetch_cast` and `fetch_table_lookup` are implemented. `fetch_mask` is a stub whose
-//! `verify_fetch_mask()` helper `todo!()`s at runtime.
 
 use std::marker::PhantomData;
 
 use furiosa_mapping::*;
+use furiosa_opt_lower::{FetchMaskInput, config_fetch_mask};
 use furiosa_opt_macro::primitive;
 
 use crate::backend::Backend;
@@ -29,39 +27,6 @@ use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
 use crate::tensor::tu::{Position, TuTensor};
-
-/// Compiler-derived configuration for the Fetch Adapter's masking stage.
-///
-/// This is **not** a kernel-author argument. `fetch_mask` takes no
-/// runtime parameter; the compiler derives this config from the
-/// difference between the input and output mappings (the `#` → `#{0}`
-/// pad-kind change carried by `OutTime` / `OutPacket`). See the book
-/// chapter `computing-tensors/fetch-adapter.md` (the "Masking" section)
-/// for what each field means.
-#[derive(Debug, Clone, Default)]
-pub struct FetchMaskConfig {
-    /// Sequencer loop axis whose rightmost iteration carries the pad.
-    /// Recorded as an axis (not a raw loop/dimension index) because the
-    /// sequencer optimizer merges consecutive entries.
-    pub last_axis: usize,
-    /// How `rightmost_valid_count` is consumed.
-    pub valid_count_dim: ValidCountDim,
-    /// Per-cell valid (non-pad) element count.
-    pub rightmost_valid_count: [u8; 8],
-}
-
-/// Selects how `FetchMaskConfig::rightmost_valid_count` is interpreted.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum ValidCountDim {
-    /// Use entry `0` only, applied to the rightmost cell of `last_axis`.
-    #[default]
-    Rightmost,
-    /// Use entries `0` and `1` for the last two cells.
-    RightmostAndSecondRightmost,
-    /// Vary the array along the named sequencer loop; entry `i` is the
-    /// valid count for the i-th iteration of that loop.
-    Iterator(usize),
-}
 
 /// After the Fetch Adapter's masking stage.
 #[derive(Debug)]
@@ -89,6 +54,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -119,6 +85,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -149,26 +116,27 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
 
 // ANCHOR: fetch_mask_impl
-impl<'l, const T: Tu, P: CanApplyFetchMask, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
-    TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, B>
+// Masking is a main-context-only hardware feature: the sub-context Fetch Unit has no fill register.
+impl<'l, P: CanApplyFetchMask, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
+    TuTensor<'l, { Tu::Main }, P, D, Chip, Cluster, Slice, Time, Packet, B>
 {
-    /// Runs the Fetch Adapter's masking stage.
+    /// Runs the Fetch Adapter's masking stage (main context only).
     ///
-    /// Zeroes the padded slots described by the book chapter. `OutTime`
-    /// and `OutPacket` carry the pad-kind change at the type level (e.g.
-    /// `m![D # n]` → `m![D #{0} n]`). Callers spell them out explicitly
-    /// because downstream methods do not constrain their input shape. This
-    /// method takes no runtime argument (see [`FetchMaskConfig`]).
+    /// Zeroes the padding that `OutTime` / `OutPacket` mark `#{0}` where `Time` / `Packet` mark it
+    /// `#` (e.g. `m![D # n]` -> `m![D #{0} n]`). Callers spell them out explicitly because
+    /// downstream methods do not constrain their input shape. The compiler derives the fill from
+    /// that difference; the method takes no runtime argument.
     #[primitive(TuTensor::fetch_mask)]
     pub fn fetch_mask<OutTime: M, OutPacket: M>(
         self,
-    ) -> FetchMaskTensor<'l, T, D, Chip, Cluster, Slice, OutTime, OutPacket, B> {
-        verify_fetch_mask::<Time, Packet, OutTime, OutPacket>();
+    ) -> FetchMaskTensor<'l, { Tu::Main }, D, Chip, Cluster, Slice, OutTime, OutPacket, B> {
+        verify_fetch_mask::<D, Time, Packet, OutTime, OutPacket>();
         FetchMaskTensor::new(self.device, self.inner.transpose(true))
     }
 }
@@ -273,6 +241,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -321,9 +290,16 @@ impl<
 }
 // ANCHOR_END: fetch_zero_point_sub_impl
 
-#[allow(clippy::extra_unused_type_parameters)]
-fn verify_fetch_mask<Time: M, Packet: M, OutTime: M, OutPacket: M>() {
-    todo!("fetch_mask is not yet implemented")
+/// Validates the Fetch Adapter's masking via [`config_fetch_mask`].
+fn verify_fetch_mask<D: Scalar, Time: M, Packet: M, OutTime: M, OutPacket: M>() {
+    config_fetch_mask(FetchMaskInput {
+        time: Time::to_value(),
+        packet: Packet::to_value(),
+        out_time: OutTime::to_value(),
+        out_packet: OutPacket::to_value(),
+        element_bits: D::BITS,
+    })
+    .unwrap_or_else(|message| panic!("{message}"));
 }
 
 #[cfg(test)]

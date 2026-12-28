@@ -6,7 +6,6 @@ use crate::storage::BufStorage;
 use crate::tensor::Tensor;
 use crate::tensor::memory::{DmAllocError, DmTensor};
 
-use crate::backend::indirect::IndexUnit;
 use crate::backend::{Runtime, internal};
 use crate::cast::{ContractionAccumulator, ContractionCast};
 use crate::runtime::{
@@ -111,6 +110,36 @@ impl Runtime for Cpu {
                 Ok(())
             })
         }))
+    }
+
+    fn copy<'a>(
+        device: &Host,
+        pairs: Vec<(HbmBufferSlice<'a, Self>, HbmBufferSliceMut<'a, Self>)>,
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        std::future::ready((|| {
+            let mut accesses = Vec::with_capacity(pairs.len() * 2);
+            for (from, to) in &pairs {
+                for (buffer, region, access) in [
+                    (from.buffer, &from.region, Access::Read),
+                    (&*to.buffer, &to.region, Access::Write),
+                ] {
+                    buffer.check_device(&device.allocator)?;
+                    if let Some(slice) = buffer.placed(region) {
+                        let chips = slice.chips().enumerate();
+                        let chips = chips.filter(|(rank, _)| region.chips & (1 << rank) != 0);
+                        accesses.extend(chips.map(|(_, chip)| (chip, access)));
+                    }
+                }
+            }
+            let _held = Lease::acquire(accesses)?;
+            for (from, to) in pairs {
+                if !from.region.bytes.is_empty() {
+                    let bytes = from.buffer.load(&from.region);
+                    to.buffer.store(&to.region, &bytes);
+                }
+            }
+            Ok(())
+        })())
     }
 
     /// A host launch finishes before it returns, and so does a host transfer.
@@ -314,9 +343,9 @@ impl internal::Backend for Cpu {
         dst: &mut Self::Storage<D>,
         index: &Self::Storage<i32>,
         chip: &Mapping,
-        unit: IndexUnit,
+        write: crate::backend::ScatterWrite<'_, Self::Storage<i32>>,
     ) {
-        src.scatter::<Src, Domain, IndexedAxis, Dst, Idx>(dst, index, chip, unit);
+        src.scatter::<Src, Domain, IndexedAxis, Dst, Idx>(dst, index, chip, write);
     }
 
     fn gather<D: MaterializableScalar, Src: M, IndexedAxis: M, Dst: M, Idx: M>(
@@ -341,16 +370,17 @@ impl internal::Backend for Cpu {
         src.gather_into::<Dst, Idx>(dst, index, mapping, indexed, chip, read);
     }
 
-    fn scatter_table<D: Scalar, Src: M, Key: M, Idx: M>(
+    fn scatter_table<D: Scalar, Src: M, Idx: M>(
         src: &Self::Storage<D>,
         dst: &mut Self::Storage<D>,
         index: &Self::Storage<i32>,
         mapping: &Mapping,
         indexed: &Mapping,
+        domain: &Mapping,
         chip: &Mapping,
-        unit: IndexUnit,
+        write: crate::backend::ScatterWrite<'_, Self::Storage<i32>>,
     ) {
-        src.scatter_into::<Src, Key, Idx>(dst, index, mapping, indexed, chip, unit);
+        src.scatter_into::<Src, Idx>(dst, index, mapping, indexed, domain, chip, write);
     }
 
     fn reshape<D: Scalar, Src: M, Dst: M>(src: &Self::Storage<D>) -> Self::Storage<D> {

@@ -7,15 +7,15 @@
 // is defined, so it is registered here as well as in `furiosa-opt-std`.
 #![register_tool(furiosa_opt)]
 
-//! The VE branch vocabulary the eDSL and the compiler IR both speak: the guard types and the slot
-//! layout, so the compiler side can name them without depending on the eDSL's standard library.
-//!
-//! Only the vocabulary. Each side's own payloads stay where they are used.
+//! Shared contracts used by the eDSL and compiler IR, including VE branch guards and
+//! filter-compaction layout validation.
 
 use std::fmt::{self, Display, Formatter};
 
 use furiosa_opt_macro::primitive;
 use serde::{Deserialize, Serialize};
+
+pub mod filter_compaction;
 
 /// One of the two groups Filter and pair mode split elements into: bit 3 of the execution id.
 ///

@@ -1,8 +1,7 @@
 //! What a backend does, behind [`super::Backend`]: [`Runtime`] opens devices, moves their memory and
 //! launches device functions; [`Backend`] adds the tensor storage and ops device functions use.
 
-use super::GatherRead;
-use super::indirect::IndexUnit;
+use super::{GatherRead, ScatterWrite};
 use std::fmt::Debug;
 use std::future::Future;
 use std::ops::RangeBounds;
@@ -34,6 +33,44 @@ pub trait Allocation: Debug + Send + Sync + Sized {
 
     /// Another owner of `bytes` of every chip's range, sharing them without a copy.
     fn alias(&self, bytes: impl RangeBounds<usize>) -> Result<Self, Error>;
+
+    /// Limits the regions held by a launch operand. Backends may conservatively retain the whole view.
+    ///
+    /// # Safety
+    /// Kernels must access only the supplied runs of equal-sized blocks through this operand.
+    unsafe fn limit_launch(&mut self, _size: usize, _runs: &[std::ops::Range<usize>]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Names blocks a launch operand also reads, beside the runs `limit_launch` names. Backends may
+    /// conservatively retain the whole view.
+    ///
+    /// # Safety
+    /// Kernels must only read the supplied runs through this operand, and access nothing outside
+    /// them and the runs `limit_launch` names.
+    unsafe fn limit_launch_reads(&mut self, _size: usize, _runs: &[std::ops::Range<usize>]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Names each chip's own blocks a launch operand reaches, a pair for every chip in rank order: those it
+    /// holds with the operand's access, then those it only reads. A set is runs among the first `period`
+    /// blocks that repeat every `period` blocks, and parts of single blocks: a block and a mask of its 32
+    /// equal parts, part `j` at bit `j`. Backends may conservatively retain the whole view.
+    ///
+    /// # Safety
+    /// Kernels must access on each chip only that chip's blocks and parts through this operand, and only
+    /// read the second set.
+    unsafe fn limit_launch_chips(
+        &mut self,
+        _size: usize,
+        _period: usize,
+        _chips: &[(
+            (&[std::ops::Range<usize>], &[(usize, u32)]),
+            (&[std::ops::Range<usize>], &[(usize, u32)]),
+        )],
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 
     /// Extends this buffer only by an adjacent range of the same allocation on every chip.
     fn join(&mut self, other: &Self) -> bool;
@@ -94,6 +131,14 @@ pub trait Runtime: Sized + 'static {
     fn read<'a>(
         device: &Self::Device,
         pairs: Vec<(HbmBufferSlice<'a, Self>, HostBufferSliceMut<'a>)>,
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<Self>;
+
+    /// Submits a batch as one runtime copy within the device and returns its completion, which borrows
+    /// none of the pairs. The caller checked every length and chip set, and foreign or conflicting
+    /// buffers are refused by the backend.
+    fn copy<'a>(
+        device: &Self::Device,
+        pairs: Vec<(HbmBufferSlice<'a, Self>, HbmBufferSliceMut<'a, Self>)>,
     ) -> impl Future<Output = Result<(), Error>> + Send + use<Self>;
 
     /// Resolves once every launch and transfer submitted on `device` before this call ended; the
@@ -187,14 +232,16 @@ pub trait Backend: Runtime {
     );
 
     /// Updates indexed payloads of a table laid out as `mapping`, preserving its other cells.
-    fn scatter_table<D: Scalar, Src: M, Key: M, Idx: M>(
+    #[expect(clippy::too_many_arguments)]
+    fn scatter_table<D: Scalar, Src: M, Idx: M>(
         src: &Self::Storage<D>,
         dst: &mut Self::Storage<D>,
         index: &Self::Storage<i32>,
         mapping: &Mapping,
         indexed: &Mapping,
+        domain: &Mapping,
         chip: &Mapping,
-        unit: IndexUnit,
+        write: ScatterWrite<'_, Self::Storage<i32>>,
     );
 
     /// Serialize the storage to a flat `D` buffer in `mapping`-order (the physical / wire layout),
@@ -324,7 +371,7 @@ pub trait Backend: Runtime {
         dst: &mut Self::Storage<D>,
         index: &Self::Storage<i32>,
         chip: &Mapping,
-        unit: IndexUnit,
+        write: ScatterWrite<'_, Self::Storage<i32>>,
     );
 
     /// Gathers from `src` along `IndexedAxis`, validating every index entry.

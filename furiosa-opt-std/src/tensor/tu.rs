@@ -51,6 +51,8 @@ pub struct TuTensor<
     pub(crate) device: &'l mut TuContext<{ T }>,
     pub(crate) inner: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Slice, Pair<Time, Packet>>>>, B>,
     pub(crate) _position: PhantomData<P>,
+    /// The flits each slice writes of a filtered stream; `None` writes every flit.
+    pub(crate) written: Option<Written>,
 }
 
 impl<'l, const T: Tu, P: Position, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
@@ -59,6 +61,11 @@ impl<'l, const T: Tu, P: Position, D: Scalar, Chip: M, Cluster: M, Slice: M, Tim
     /// Mapping type alias.
     pub type Mapping = m![{ Chip }, { Cluster }, { Slice }, { Time }, { Packet }];
 }
+
+/// The flits each slice of a filtered stream writes, slices in stream order: its kept elements up to
+/// their last flit, zero-padded; a commit leaves the slots past them as they were.
+#[derive(Debug, Clone)]
+pub(crate) struct Written(pub(crate) Vec<usize>);
 
 /// Tensor streamed after the beginning.
 pub type BeginTensor<'l, const T: Tu, D, Chip, Cluster, Slice, Time, Packet, B = CurrentBackend> =
@@ -80,6 +87,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }

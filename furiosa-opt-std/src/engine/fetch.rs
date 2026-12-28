@@ -11,7 +11,7 @@ use crate::engine::{CanApplyFetch, CanApplyFetchChipLift, CanApplyFetchClusterLi
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
-use crate::tensor::tu::{Position, TuTensor};
+use crate::tensor::tu::{BeginTensor, Position, TuTensor};
 
 use furiosa_opt_lower::{
     FetchDimensionsInput, FetchInput, FetchLiftDimension, FetchLiftInput, config_fetch, config_fetch_dimensions,
@@ -77,6 +77,7 @@ fn new_fetch_lift_tensor<
         device,
         inner,
         _position: PhantomData,
+        written: None,
     }
 }
 
@@ -116,6 +117,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -212,6 +214,145 @@ impl<
         verify_fetch_lift::<Slice, OutSlice, Time, Packet, OutTime>(FetchLiftDimension::Slice);
         FetchSliceLiftTensor::new(self.device, self.inner.transpose(true))
     }
+}
+
+/// Pointer element of a [`fetch_gather`](TuTensor::fetch_gather) table: a byte offset of 1 B (`u8`, reach 255 B) or
+/// 2 B (`i16` read as unsigned, reach 65,535 B), the two pointer sizes of the RNGD fetch sequencer.
+pub trait GatherPointer: MaterializableScalar {
+    /// The byte offset this pointer adds to the entry base.
+    fn byte_offset(self) -> usize;
+}
+
+impl GatherPointer for u8 {
+    fn byte_offset(self) -> usize {
+        self as usize
+    }
+}
+
+impl GatherPointer for i16 {
+    fn byte_offset(self) -> usize {
+        self as u16 as usize
+    }
+}
+
+// ANCHOR: fetch_gather_impl
+impl<'l, D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Src: M, Entry: M, B: Backend>
+    BeginTensor<'l, { Tu::Main }, D, Chip, Cluster, Slice, Identity, Pair<Src, Entry>, B>
+{
+    /// Runs the Fetch Sequencer as an indirect gather (main context only; the RNGD `IndirectLoop` mode).
+    ///
+    /// The DM element is `[Src, Entry]`: `Src` entries of `Entry` each. Every slice reads `Ptr` entries from
+    /// its own DM: entry `k` starts `pointers[k]` bytes after the start of the slice's `Src` table, so a
+    /// pointer is a byte offset (`index * Entry` bytes for an aligned entry). The stream then carries `Ptr`
+    /// in place of `Src`: `OutTime` must hold `Ptr` once as a whole axis, every axis inside it walks one
+    /// entry, and axes outside it replay the same pointer list.
+    ///
+    /// `pointers` is a per-slice table in the same placement as the data (one list per slice).
+    #[primitive(TuTensor::fetch_gather)]
+    pub fn fetch_gather<Ptr: M, OutTime: M, OutPacket: M, PD: GatherPointer>(
+        self,
+        pointers: crate::tensor::memory::DmTensorView<'_, PD, Chip, Cluster, Slice, Ptr, B>,
+    ) -> FetchTensor<'l, { Tu::Main }, D, Chip, Cluster, Slice, OutTime, OutPacket, B> {
+        verify_fetch_gather::<Cluster, Slice, Src, Entry, Ptr, OutTime, OutPacket>();
+        let entry_bytes = Entry::SIZE * D::BITS / 8;
+        assert_eq!(
+            Entry::SIZE * D::BITS,
+            entry_bytes * 8,
+            "fetch_gather: an entry must be whole bytes"
+        );
+        let table_bytes = Src::SIZE * entry_bytes;
+        let data = self.inner.into_buf();
+        let pointers: Vec<PD> = pointers.inner.read().into_vec();
+        let groups = pointers.len() / Ptr::SIZE;
+        assert_eq!(
+            data.len(),
+            groups * table_bytes,
+            "fetch_gather: data and pointers disagree on placement"
+        );
+        let mut out = Vec::with_capacity(groups * Ptr::SIZE * entry_bytes);
+        for (group, list) in pointers.chunks(Ptr::SIZE).enumerate() {
+            let table = &data[group * table_bytes..][..table_bytes];
+            for pointer in list {
+                let offset = pointer.byte_offset();
+                assert!(
+                    offset + entry_bytes <= table_bytes,
+                    "fetch_gather: pointer {offset} reads past the {table_bytes}-byte table"
+                );
+                out.extend_from_slice(&table[offset..offset + entry_bytes]);
+            }
+        }
+        let gathered =
+            Tensor::<D, Pair<Chip, Pair<Cluster, Pair<Slice, Pair<Identity, Pair<Ptr, Entry>>>>>, B>::from_buf(out);
+        FetchTensor::new(self.device, gathered.transpose(true))
+    }
+}
+
+impl<'l, D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Plane: M, Src: M, Entry: M, B: Backend>
+    BeginTensor<'l, { Tu::Main }, D, Chip, Cluster, Slice, Identity, Pair<Plane, Pair<Src, Entry>>, B>
+{
+    /// [`fetch_gather`](Self::fetch_gather) over a plane-major table: the DM element is `[Plane, Src, Entry]`, `Plane`
+    /// tables of `Src` entries of `Entry` each, and pointer `k` reads `Entry` bytes at `pointers[k]` in every plane
+    /// (a row of `Plane x Entry` values). A pointer's reach (65,535 B for `i16`) then counts entries of one plane,
+    /// not whole rows. `OutTime` holds `Ptr` once; axes inside it walk the planes and the entry.
+    #[primitive(TuTensor::fetch_gather)]
+    pub fn fetch_gather_planes<Ptr: M, OutTime: M, OutPacket: M, PD: GatherPointer>(
+        self,
+        pointers: crate::tensor::memory::DmTensorView<'_, PD, Chip, Cluster, Slice, Ptr, B>,
+    ) -> FetchTensor<'l, { Tu::Main }, D, Chip, Cluster, Slice, OutTime, OutPacket, B> {
+        verify_fetch_gather::<Cluster, Slice, Src, Pair<Plane, Entry>, Ptr, OutTime, OutPacket>();
+        let entry_bytes = Entry::SIZE * D::BITS / 8;
+        assert_eq!(
+            Entry::SIZE * D::BITS,
+            entry_bytes * 8,
+            "fetch_gather: an entry must be whole bytes"
+        );
+        let plane_bytes = Src::SIZE * entry_bytes;
+        let table_bytes = Plane::SIZE * plane_bytes;
+        let data = self.inner.into_buf();
+        let pointers: Vec<PD> = pointers.inner.read().into_vec();
+        let groups = pointers.len() / Ptr::SIZE;
+        assert_eq!(
+            data.len(),
+            groups * table_bytes,
+            "fetch_gather: data and pointers disagree on placement"
+        );
+        let mut out = Vec::with_capacity(groups * Ptr::SIZE * Plane::SIZE * entry_bytes);
+        for (group, list) in pointers.chunks(Ptr::SIZE).enumerate() {
+            let table = &data[group * table_bytes..][..table_bytes];
+            for pointer in list {
+                let offset = pointer.byte_offset();
+                assert!(
+                    offset + entry_bytes <= plane_bytes,
+                    "fetch_gather: pointer {offset} reads past the {plane_bytes}-byte plane"
+                );
+                for plane in 0..Plane::SIZE {
+                    out.extend_from_slice(&table[plane * plane_bytes + offset..][..entry_bytes]);
+                }
+            }
+        }
+        let gathered = Tensor::<
+            D,
+            Pair<Chip, Pair<Cluster, Pair<Slice, Pair<Identity, Pair<Ptr, Pair<Plane, Entry>>>>>>,
+            B,
+        >::from_buf(out);
+        FetchTensor::new(self.device, gathered.transpose(true))
+    }
+}
+// ANCHOR_END: fetch_gather_impl
+
+/// Validates a gather: the stream is the fetch of `[Ptr, Entry]`, and `Ptr` is one whole axis of `OutTime`.
+fn verify_fetch_gather<Cluster: M, Slice: M, Src: M, Entry: M, Ptr: M, OutTime: M, OutPacket: M>() {
+    let ptr = Ptr::to_value();
+    assert!(
+        matches!(ptr, Mapping::Symbol { .. }) && matches!(Src::to_value(), Mapping::Symbol { .. }),
+        "fetch_gather: Src and Ptr must be plain axes"
+    );
+    assert!(Ptr::SIZE < 1 << 16, "fetch_gather: at most 65,535 pointers a command");
+    assert!(
+        OutTime::to_value().find_axis(&ptr).is_ok(),
+        "fetch_gather: OutTime must hold the pointer axis whole"
+    );
+    verify_fetch::<Cluster, Slice, Identity, Pair<Ptr, Entry>, OutTime, OutPacket>();
 }
 
 /// Validates the Fetch dimensions and synthesizes its read descriptors.

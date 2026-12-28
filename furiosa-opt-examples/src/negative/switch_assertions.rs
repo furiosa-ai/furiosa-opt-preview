@@ -668,3 +668,34 @@ pub mod inter_transpose {
         result.view().to_hbm_view(&mut device.tdma, output.view_mut());
     }
 }
+
+pub mod custom_broadcast {
+    use furiosa_opt_std::prelude::*;
+
+    axes![X = 2, Ring = 64];
+
+    type Spread = m![X # 64];
+    type Clusters = m![{ Spread } / 32];
+    type Elements = m![{ Spread } / 8 % 4];
+    type Places = m![{ Spread } % 8];
+
+    /// Moves a processing element's eight places to Time with their padding: two rows fill two of
+    /// them, and the switch delivers only those two.
+    #[device(chip = 1)]
+    pub fn moved_padding(
+        device: &mut Device,
+        rows: &HbmTensor<i32, m![1], m![X]>,
+    ) -> HbmTensor<i32, m![1], m![Ring, X]> {
+        let spread: DmTensor<i32, m![1], Clusters, m![{ Elements }, { Places } # 64], m![1 # 8]> =
+            rows.to_dm(&mut device.tdma);
+        let every: DmTensor<i32, m![1], Clusters, m![{ Elements }, Ring], m![{ Places }, 1 # 8]> = device
+            .main
+            .begin(spread.view())
+            .fetch::<m![1], m![1 # 8]>()
+            .switch::<m![{ Elements }, Ring], Places>(SwitchConfig::CustomBroadcast { ring_size: 64 })
+            .collect::<Places, m![1 # 8]>()
+            .commit_trim::<m![1 # 8]>()
+            .commit();
+        every.to_hbm(&mut device.tdma)
+    }
+}

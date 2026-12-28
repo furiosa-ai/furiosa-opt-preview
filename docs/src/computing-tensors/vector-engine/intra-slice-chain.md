@@ -553,6 +553,7 @@ The stage exposes three ALU classes (`ClipAdd`, `ClipMax`, `ClipMin`), each runn
 The Filter stage applies an execution mask derived from a `TagGuard` (typically matching on the `GroupId` MSB of each element's `Tag`) to filter output flits.
 Available 8-way and `Standalone` context only.
 The source `impl` lives on `VectorTensor` for any stage with `CanTransitionTo<Filter>`, which covers every intra-slice stage and `InterSliceReduce`.
+Over a padded input the list keeps only valid elements: the valid count generator writes each element's validity to tag bit 3, and the filter requires that bit beside its guard, so neither the guard nor the tag stage of that pass may use bit 3.
 
 
 ### Output

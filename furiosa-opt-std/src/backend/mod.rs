@@ -16,9 +16,9 @@ pub use cpu::Cpu;
 pub use indirect::{IndexUnit, IndexValueError};
 pub use npu::Npu;
 
-/// Runtime prefix in the sparse axis's original logical coordinates.
+/// Runtime prefix of an indexed transfer, in the sparse axis's original logical coordinates.
 #[derive(Debug)]
-pub struct GatherPrefix<'a, Storage> {
+pub struct Prefix<'a, Storage> {
     /// Live positions for each batch.
     pub lengths: &'a Storage,
     /// Layout of the lengths.
@@ -39,7 +39,16 @@ pub struct GatherRead<'a, Storage> {
     /// Entries gathered per chip; `None` reads the whole list.
     pub prefix: Option<usize>,
     /// Runtime prefix for each batch.
-    pub batch_prefix: Option<GatherPrefix<'a, Storage>>,
+    pub batch_prefix: Option<Prefix<'a, Storage>>,
+}
+
+/// Index unit and live limits for a scatter.
+#[derive(Debug)]
+pub struct ScatterWrite<'a, Storage> {
+    /// Unit of each index value.
+    pub unit: IndexUnit,
+    /// Runtime prefix for each batch; positions past it write nothing.
+    pub prefix: Option<Prefix<'a, Storage>>,
 }
 
 pub(crate) mod internal;

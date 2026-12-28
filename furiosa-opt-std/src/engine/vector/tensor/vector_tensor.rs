@@ -21,6 +21,7 @@
 use std::marker::PhantomData;
 
 use furiosa_mapping::*;
+use furiosa_opt_common_ir::filter_compaction::FilterCompactionLayout;
 use furiosa_opt_lower::{ReduceLabelInput, config_reduce_label};
 use furiosa_opt_macro::primitive;
 
@@ -464,7 +465,9 @@ impl<
     /// After this, commit/cast/transpose are available through the stream tensor API.
     #[primitive(VectorTensor::vector_final)]
     pub fn vector_final(self) -> VectorFinalTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet> {
-        VectorFinalTensor::new(self.device, self.data.inner)
+        let mut output = VectorFinalTensor::new(self.device, self.data.inner);
+        output.written = self.data.ve_state.written;
+        output
     }
 }
 
@@ -2019,14 +2022,92 @@ impl<
 where
     S: stage::Stage + CanTransitionTo<stage::Filter>,
 {
-    /// Filter by branch ID. Requires `Way8` mode and the `Standalone` context (not `Group` or `Zipped`).
+    /// [`Self::vector_compact`] into a list that keeps the input's `Packet`.
     #[primitive(VectorTensor::vector_filter)]
     pub fn vector_filter<Time2: M>(
         self,
-        _config: TagGuard,
+        config: TagGuard,
     ) -> VectorFilterTensor<'l, T, D, Chip, Cluster, Slice, Time2, Packet, Stash, VE_ORDER, stage::Standalone, { Way8 }>
     {
-        todo!("Implement vector_filter operation")
+        self.vector_compact::<Time2, Packet>(config)
+    }
+
+    /// Compacts each slice's stream into a list: the elements `config` admits, in stream order, at
+    /// the list's front. The list is the `Time2 x Packet2` stream (`Packet2` one flit, padding only
+    /// after its last element), and the compacted stream fills its flits in order:
+    ///
+    /// - a slice keeping `n` elements writes flits `0..ceil(n / 8)`, zero after its last element and
+    ///   nothing past that flit, so a commit into a view keeps the view's values there;
+    /// - a slice keeping more than the list holds sweeps it again: flit `f` of its compacted stream
+    ///   lands on flit `f % Time2::SIZE`, a later flit over an earlier one, and the pass completes;
+    /// - the count is no output: a reduce over the same tags counts it (`vector_intra_slice_reduce`).
+    ///
+    /// Over a padded input the list keeps only valid elements: the valid count generator writes each
+    /// element's validity to tag bit 3, and the filter requires it beside `config`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the list keeps an outer stream axis, or when a padded input's `config` or tags
+    /// use tag bit 3.
+    #[primitive(VectorTensor::vector_filter)]
+    pub fn vector_compact<Time2: M, Packet2: M>(
+        self,
+        config: TagGuard,
+    ) -> VectorFilterTensor<'l, T, D, Chip, Cluster, Slice, Time2, Packet2, Stash, VE_ORDER, stage::Standalone, { Way8 }>
+    {
+        crate::constraints::assert_packet_one_flit::<D, Packet2>();
+        let layout = FilterCompactionLayout::new(
+            &Time::to_value(),
+            &Packet::to_value(),
+            &Time2::to_value(),
+            &Packet2::to_value(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let guard = layout.guard(config).unwrap_or_else(|error| panic!("{error}"));
+        let validity: Vec<u8> = Time::to_value()
+            .pair(Packet::to_value())
+            .indexes()
+            .into_iter()
+            .map(|cell| {
+                let valid = layout.input_has_padding() && cell.finalize(PaddingKind::Top).into_result().is_ok();
+                u8::from(valid) << 3
+            })
+            .collect();
+
+        let stream = Time::SIZE * Packet::SIZE;
+        // A slice's list after its compacted stream swept it, and how many of its flits it wrote.
+        let sweep = |kept: &[(D, u8)]| {
+            let mut list = vec![(D::zero(), 0); Time2::SIZE * Packet2::SIZE];
+            let emitted = kept.len().div_ceil(Packet2::SIZE);
+            for flit in 0..emitted {
+                for lane in 0..Packet2::SIZE {
+                    list[(flit % Time2::SIZE) * Packet2::SIZE + lane] =
+                        kept.get(flit * Packet2::SIZE + lane).copied().unwrap_or((D::zero(), 0));
+                }
+            }
+            (list, emitted.min(Time2::SIZE))
+        };
+        let input = self.data.inner.clone().into_vec();
+        let tags = self.data.tag.clone().into_vec();
+        assert!(
+            !layout.input_has_padding() || tags.iter().all(|id| id & 0b1000 == 0),
+            "vector_filter over a padded input keeps validity in tag bit 3, which the tag stage set"
+        );
+        let (lists, written): (Vec<Vec<(D, u8)>>, Vec<usize>) = (input.chunks(stream))
+            .zip(tags.chunks(stream))
+            .map(|(values, ids)| {
+                let kept = (values.iter().zip(ids).zip(&validity))
+                    .map(|((value, id), valid)| (*value, id | valid))
+                    .filter(|(_, id)| guard.admits(exec_id(*id)))
+                    .collect::<Vec<_>>();
+                sweep(&kept)
+            })
+            .unzip();
+        let (output, output_tags) = lists.into_iter().flatten().unzip::<_, _, Vec<_>, Vec<_>>();
+
+        let (ctx, _, _, mut ve_state) = self.into_parts();
+        ve_state.written = Some(crate::tensor::tu::Written(written));
+        VectorFilterTensor::from_parts(ctx, Tensor::from_vec(output), Tensor::from_vec(output_tags), ve_state)
     }
 }
 

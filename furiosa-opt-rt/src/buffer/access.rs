@@ -112,9 +112,11 @@ impl Lease {
         requests: impl IntoIterator<Item = Request<'a>>,
     ) -> Result<()> {
         let mark = self.len;
-        let mut requests = coalesce(requests).collect::<Vec<_>>();
+        let mut requests = requests.into_iter().collect::<Vec<_>>();
         // Grouped by allocation, the lease's records there take one lock, one sequence and one list.
-        requests.sort_unstable_by_key(|request| ptr::from_ref(request.memory.active()).addr());
+        // Byte order within an allocation lets a copy's adjacent pieces coalesce into one region.
+        requests.sort_unstable_by_key(|request| (ptr::from_ref(request.memory.active()).addr(), request.bytes.start));
+        let requests = coalesce(requests).collect::<Vec<_>>();
         (requests.chunk_by(|left, right| left.memory.same(right.memory)))
             .try_for_each(|group| {
                 let mut active = group[0].memory.active().lock().unwrap_or_else(PoisonError::into_inner);
@@ -491,21 +493,56 @@ impl Active {
 
     /// Whether `requests`, one queued lease's regions in this allocation, wait for a conflicting
     /// region of other work admitted before them; `inspect` sees each comparison of two regions.
+    /// It compares only regions whose bytes overlap.
     fn blocks(&self, requests: &[&Region], mut inspect: impl FnMut()) -> bool {
         let batch = requests[0].batch.expect("only queued work waits for readiness");
         let sequence = requests
             .iter()
             .fold(0, |sequence, request| sequence.max(request.sequence));
+        let mut sorted = requests.to_vec();
+        sorted.sort_unstable_by_key(|request| request.bytes.start);
+        // Each sorted request's furthest end so far bounds the backward search.
+        let reach = (sorted.iter())
+            .scan(0, |end, request| {
+                *end = request.bytes.end.max(*end);
+                Some(*end)
+            })
+            .collect::<Vec<_>>();
         // Batches are admitted in turn, so earlier ones hold the lower numbers in every allocation.
         let earlier = self.batches.range(..(batch, 0)).map(|(_, head)| head);
         (std::iter::once(&self.head).chain(earlier))
             .flat_map(|head| self.list(*head))
             .any(|other| {
-                other.sequence < sequence
-                    && requests.iter().any(|request| {
+                if other.sequence >= sequence {
+                    return false;
+                }
+                let before = sorted.partition_point(|request| request.bytes.start < other.bytes.end);
+                (0..before)
+                    .rev()
+                    .take_while(|&at| reach[at] > other.bytes.start)
+                    .any(|at| {
+                        let request = sorted[at];
                         inspect();
                         other.sequence < request.sequence && other.conflicts(&request.request())
                     })
+            })
+    }
+
+    /// [`Self::blocks`] comparing every pair of regions, the reference its search must match.
+    #[cfg(test)]
+    fn blocks_everywhere(&self, requests: &[&Region]) -> bool {
+        let batch = requests[0].batch.expect("only queued work waits for readiness");
+        let sequence = requests
+            .iter()
+            .fold(0, |sequence, request| sequence.max(request.sequence));
+        let earlier = self.batches.range(..(batch, 0)).map(|(_, head)| head);
+        (std::iter::once(&self.head).chain(earlier))
+            .flat_map(|head| self.list(*head))
+            .any(|other| {
+                other.sequence < sequence
+                    && requests
+                        .iter()
+                        .any(|request| other.sequence < request.sequence && other.conflicts(&request.request()))
             })
     }
 
@@ -792,9 +829,18 @@ impl<'a> From<(BufferSlice<'a>, Access)> for Hold<'a> {
 pub struct Blocks {
     size: usize,
     count: usize,
-    /// One bit per block, block `i` at bit `i % 64` of word `i / 64`.
+    /// The blocks of a period that `members` and `parts` name, repeating to `count`; zero when `members` names
+    /// every block.
+    period: usize,
+    /// One bit per block, or per block of a period: block `i` at bit `i % 64` of word `i / 64`.
     members: Arc<[u64]>,
+    /// Blocks of a period held in part, ascending, none of them a member: each one's [`PARTS`] equal parts as a
+    /// mask, part `j` at bit `j`, neither empty nor full.
+    parts: Arc<[(usize, u32)]>,
 }
+
+/// Equal parts of a block that [`Blocks::parted`] names one by one.
+const PARTS: usize = 32;
 
 impl Blocks {
     /// The blocks each of `runs` covers, among `count` blocks of `size` bytes; [`Error::Invalid`]
@@ -816,27 +862,238 @@ impl Blocks {
             size,
             count,
             members: members.into(),
+            period: 0,
+            parts: Arc::from([]),
         })
     }
 
-    /// These blocks without those of `other`; [`Error::Invalid`] unless both divide the same bytes.
+    /// The blocks each of `runs` covers in every `period` blocks, runs among the first `period`, of `count` blocks
+    /// of `size` bytes; [`Error::Invalid`] unless `period` divides `count` or for a run past `period`.
+    pub fn repeated(
+        size: usize,
+        count: usize,
+        period: usize,
+        runs: impl IntoIterator<Item = Range<usize>>,
+    ) -> Result<Self> {
+        if period == 0 || !count.is_multiple_of(period) {
+            return Err(Error::Invalid(format!(
+                "runs of {period} blocks do not repeat over {count}"
+            )));
+        }
+        let pattern = Self::new(size, period, runs)?;
+        Ok(Self {
+            size,
+            count,
+            members: Self::tile(&pattern.members, period, count).into(),
+            period: 0,
+            parts: Arc::from([]),
+        })
+    }
+
+    /// The blocks each of `runs` covers and the parts of the blocks `parts` names, both among the first `period`
+    /// blocks, in every `period` blocks of `count` blocks of `size` bytes, the last period cut at `count`. A part
+    /// names a block and a mask of its 32 equal parts, part `j` at bit `j`; a block named more than once holds every
+    /// part named. [`Error::Invalid`] for no `period`, a run or a block past `period`, and unless 32 divides `size`
+    /// when a part is named.
+    pub fn parted(
+        size: usize,
+        count: usize,
+        period: usize,
+        runs: impl IntoIterator<Item = Range<usize>>,
+        parts: impl IntoIterator<Item = (usize, u32)>,
+    ) -> Result<Self> {
+        if period == 0 {
+            return Err(Error::Invalid(format!("runs of no blocks do not repeat over {count}")));
+        }
+        let pattern = Self::new(size, period, runs)?;
+        let mut named = parts.into_iter().filter(|&(_, mask)| mask != 0).collect::<Vec<_>>();
+        if !named.is_empty() && !size.is_multiple_of(PARTS) {
+            return Err(Error::Invalid(format!(
+                "{PARTS} parts do not divide blocks of {size} bytes"
+            )));
+        }
+        if let Some(&(block, _)) = named.iter().find(|&&(block, _)| block >= period) {
+            return Err(Error::Invalid(format!(
+                "block {block} is not among the {period} blocks of a period"
+            )));
+        }
+        named.sort_unstable_by_key(|&(block, _)| block);
+        let mut members = pattern.members.to_vec();
+        let mut kept: Vec<(usize, u32)> = Vec::with_capacity(named.len());
+        for (block, mask) in named {
+            match kept.last_mut() {
+                Some((last, held)) if *last == block => *held |= mask,
+                _ => kept.push((block, mask)),
+            }
+        }
+        // A block a run covers or whose every part is named is a member, and one past `count` is none.
+        kept.retain(|&(block, mask)| {
+            if mask == u32::MAX {
+                members[block / 64] |= 1 << (block % 64);
+            }
+            mask != u32::MAX && !pattern.contains(block) && block < count
+        });
+        Ok(Self::periodic(size, count, period, members, kept))
+    }
+
+    /// The blocks of `members` and `parts`, both of one period, repeating to `count`.
+    fn periodic(size: usize, count: usize, period: usize, mut members: Vec<u64>, parts: Vec<(usize, u32)>) -> Self {
+        // A period longer than `count` holds no block past it.
+        for block in count..period {
+            members[block / 64] &= !(1 << (block % 64));
+        }
+        Self {
+            size,
+            count,
+            period,
+            members: members.into(),
+            parts: parts.into(),
+        }
+    }
+
+    /// These blocks without those of `other`; [`Error::Invalid`] unless both divide the same bytes and, when either
+    /// repeats a period, both repeat it.
     pub fn difference(&self, other: &Self) -> Result<Self> {
+        self.alike(other)?;
+        let period = self.period.max(other.period);
+        if period == 0 {
+            let members = (self.members.iter().zip(other.members.iter())).map(|(own, theirs)| own & !theirs);
+            return Ok(Self {
+                size: self.size,
+                count: self.count,
+                period: 0,
+                members: members.collect(),
+                parts: Arc::from([]),
+            });
+        }
+        let (Some(own), Some(theirs)) = (self.repeating(period), other.repeating(period)) else {
+            return Err(Error::Invalid(format!(
+                "blocks that do not both repeat over {period} blocks"
+            )));
+        };
+        let mut members = (own.iter().zip(&theirs))
+            .map(|(own, theirs)| own & !theirs)
+            .collect::<Vec<_>>();
+        let mut places = (self.parts.iter().chain(other.parts.iter()))
+            .map(|&(place, _)| place)
+            .collect::<Vec<_>>();
+        places.sort_unstable();
+        places.dedup();
+        let mut parts = Vec::with_capacity(places.len());
+        for place in places {
+            let kept = self.mask(place) & !other.mask(place);
+            if kept != u32::MAX {
+                members[place / 64] &= !(1 << (place % 64));
+            }
+            if kept != 0 && kept != u32::MAX {
+                parts.push((place, kept));
+            }
+        }
+        Ok(Self::periodic(self.size, self.count, period, members, parts))
+    }
+
+    /// The members of the first `period` blocks, when every period repeats them.
+    fn repeating(&self, period: usize) -> Option<Vec<u64>> {
+        match self.period {
+            0 => {
+                let first = (0..period.div_ceil(64))
+                    .map(|word| self.window(word * 64) & (u64::MAX >> (64 - (period - word * 64).min(64))))
+                    .collect::<Vec<_>>();
+                (*Self::tile(&first, period, self.count) == *self.members).then_some(first)
+            }
+            own => (own == period).then(|| self.members.to_vec()),
+        }
+    }
+
+    /// Whether these blocks and those of `other` hold a byte in common; [`Error::Invalid`] unless both divide the
+    /// same bytes.
+    pub(crate) fn overlaps(&self, other: &Self) -> Result<bool> {
+        self.alike(other)?;
+        Ok(self.meets(0, other, 0, &(0..self.size * self.count)))
+    }
+
+    /// [`Error::Invalid`] unless `other` divides the same bytes into blocks of the same size.
+    fn alike(&self, other: &Self) -> Result<()> {
         if (self.size, self.count) != (other.size, other.count) {
             return Err(Error::Invalid(format!(
                 "{} blocks of {} bytes and {} blocks of {} bytes",
                 self.count, self.size, other.count, other.size
             )));
         }
-        let members = (self.members.iter().zip(other.members.iter())).map(|(own, theirs)| own & !theirs);
-        Ok(Self {
-            size: self.size,
-            count: self.count,
-            members: members.collect(),
-        })
+        Ok(())
+    }
+
+    /// The membership of `count` blocks that repeats `pattern`'s of `period` blocks, the last period cut.
+    fn tile(pattern: &[u64], period: usize, count: usize) -> Vec<u64> {
+        let mut members = vec![0u64; count.div_ceil(64)];
+        for start in (0..count).step_by(period) {
+            let (word, shift) = (start / 64, start % 64);
+            for (at, &bits) in pattern.iter().enumerate() {
+                if let Some(low) = members.get_mut(word + at) {
+                    *low |= bits << shift;
+                }
+                if shift != 0
+                    && bits >> (64 - shift) != 0
+                    && let Some(high) = members.get_mut(word + at + 1)
+                {
+                    *high |= bits >> (64 - shift);
+                }
+            }
+        }
+        if let Some(last) = members.last_mut()
+            && !count.is_multiple_of(64)
+        {
+            *last &= u64::MAX >> (64 - count % 64);
+        }
+        members
     }
 
     fn contains(&self, block: usize) -> bool {
-        self.members[block / 64] >> (block % 64) & 1 != 0
+        let at = match self.period {
+            0 => block,
+            period => block % period,
+        };
+        self.members[at / 64] >> (at % 64) & 1 != 0
+    }
+
+    /// The parts held of `block`, every part of a member.
+    fn mask(&self, block: usize) -> u32 {
+        if self.contains(block) {
+            return u32::MAX;
+        }
+        if self.parts.is_empty() {
+            return 0;
+        }
+        let place = block % self.period;
+        (self.parts.binary_search_by_key(&place, |&(place, _)| place)).map_or(0, |at| self.parts[at].1)
+    }
+
+    /// Whether these blocks and `other`'s, repeating one period, hold a part in common at one place of it, place `p`
+    /// here lying over place `p + turn` of `other`'s.
+    fn shares(&self, other: &Self, turn: usize) -> bool {
+        let period = self.period;
+        // Their places from `turn` on, then those before it, each as the place here it lies under.
+        let from = other.parts.partition_point(|&(place, _)| place < turn);
+        let turned = (other.parts[from..].iter().chain(&other.parts[..from]))
+            .map(|&(place, mask)| ((place + period - turn) % period, mask));
+        let (mut own, mut theirs) = (self.parts.iter().copied().peekable(), turned.peekable());
+        while let (Some(&(mine, held)), Some(&(place, taken))) = (own.peek(), theirs.peek()) {
+            if mine == place && held & taken != 0 {
+                return true;
+            }
+            if mine <= place {
+                own.next();
+            }
+            if place <= mine {
+                theirs.next();
+            }
+        }
+        false
+    }
+
+    /// Whether no block is a member, wholly or in part.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.members.iter().all(|&word| word == 0) && self.parts.is_empty()
     }
 
     /// The blocks covering `bytes`, which lie inside the blocks starting at byte `start`.
@@ -844,13 +1101,41 @@ impl Blocks {
         (bytes.start - start) / self.size..(bytes.end - start).div_ceil(self.size)
     }
 
-    /// Whether a member covers a byte of `bytes`, the blocks starting at byte `start`.
+    /// Whether a member or a held part covers a byte of `bytes`, the blocks starting at byte `start`.
     fn reach(&self, start: usize, bytes: &Range<usize>) -> bool {
-        Self::words(self.covering(start, bytes)).any(|(word, mask)| self.members[word] & mask != 0)
+        Self::words(self.covering(start, bytes)).any(|(word, mask)| self.window(word * 64) & mask != 0)
+            || self.partial(start, bytes).next().is_some()
     }
 
-    /// Whether a member of these blocks, starting at byte `start`, and a member of `other`,
-    /// starting at byte `from`, cover a byte of `bytes`, which lies inside both.
+    /// Each block held in part with a held part covering a byte of `bytes`, with the parts that do, the blocks
+    /// starting at byte `start`.
+    fn partial(&self, start: usize, bytes: &Range<usize>) -> impl Iterator<Item = (usize, u32)> {
+        let (bytes, size, part, period) = (bytes.clone(), self.size, self.size / PARTS, self.period.max(1));
+        let blocks = self.covering(start, &bytes);
+        let periods = match self.parts.is_empty() {
+            true => 0..0,
+            false => blocks.start / period..blocks.end.div_ceil(period),
+        };
+        (periods.flat_map(move |at| {
+            let first = at * period;
+            let places = blocks.start.max(first) - first..blocks.end.min(first + period) - first;
+            let from = self.parts.partition_point(|&(place, _)| place < places.start);
+            (self.parts[from..].iter())
+                .take_while(move |&&(place, _)| place < places.end)
+                .map(move |&(place, mask)| (first + place, mask))
+        }))
+        .filter(|&(block, _)| !self.contains(block))
+        .map(move |(block, mask)| {
+            let at = start + block * size;
+            let low = bytes.start.saturating_sub(at) / part;
+            let high = (bytes.end - at).min(size).div_ceil(part);
+            (block, mask & (u32::MAX >> (PARTS - high)) & (u32::MAX << low))
+        })
+        .filter(|&(_, mask)| mask != 0)
+    }
+
+    /// Whether a member or held part of these blocks, starting at byte `start`, and one of `other`, starting at
+    /// byte `from`, cover a byte of `bytes`, which lies inside both.
     fn meets(&self, start: usize, other: &Blocks, from: usize, bytes: &Range<usize>) -> bool {
         if start < from {
             return other.meets(from, self, start, bytes);
@@ -861,12 +1146,51 @@ impl Blocks {
         }
         // Block `i` here is block `i + shift` of `other`.
         let shift = (start - from) / self.size;
+        // Blocks of one period compare by one period over whole blocks of a period or more.
+        let whole = [bytes.start, bytes.end]
+            .iter()
+            .all(|&at| (at - start).is_multiple_of(self.size));
+        if self.period != 0 && self.period == other.period && whole && self.covering(start, bytes).len() >= self.period
+        {
+            return self.intersects(other, shift % self.period);
+        }
         Self::words(self.covering(start, bytes))
-            .any(|(word, mask)| self.members[word] & mask & other.window(word * 64 + shift) != 0)
+            .any(|(word, mask)| self.window(word * 64) & mask & other.window(word * 64 + shift) != 0)
+            || self
+                .partial(start, bytes)
+                .any(|(block, mask)| other.mask(block + shift) & mask != 0)
+            || other
+                .partial(from, bytes)
+                .any(|(block, _)| self.contains(block - shift))
     }
 
-    /// The membership of the 64 blocks from block `first` on, `first` in the lowest bit.
-    fn window(&self, first: usize) -> u64 {
+    /// Whether these blocks and `other`'s, repeating one period, hold a byte in common at one place of it, place `p`
+    /// here lying over place `p + turn` of `other`'s.
+    fn intersects(&self, other: &Self, turn: usize) -> bool {
+        let period = self.period;
+        let members = (0..period.div_ceil(64)).any(|word| {
+            let places = u64::MAX >> (64 - (period - 64 * word).min(64));
+            self.members[word] & other.turned(64 * word + turn) & places != 0
+        });
+        let own = (self.parts.iter()).any(|&(place, _)| other.contains((place + turn) % period));
+        let theirs = (other.parts.iter()).any(|&(place, _)| self.contains((place + period - turn) % period));
+        members || own || theirs || self.shares(other, turn)
+    }
+
+    /// The membership of 64 places of a period from place `first % period` on, wrapping at its end.
+    fn turned(&self, first: usize) -> u64 {
+        let (mut turned, mut at) = (0, 0);
+        while at < 64 {
+            let place = (first + at) % self.period;
+            let take = (self.period - place).min(64 - at);
+            turned |= (self.bits(place) & (u64::MAX >> (64 - take))) << at;
+            at += take;
+        }
+        turned
+    }
+
+    /// The 64 bits of `members` from bit `first` on.
+    fn bits(&self, first: usize) -> u64 {
         let word = |index: usize| self.members.get(index).copied().unwrap_or(0);
         match (first / 64, first % 64) {
             (index, 0) => word(index),
@@ -874,15 +1198,32 @@ impl Blocks {
         }
     }
 
-    /// The bytes of each member inside `bytes`, the blocks starting at byte `start`.
+    /// The membership of the 64 blocks from block `first` on, `first` in the lowest bit.
+    fn window(&self, first: usize) -> u64 {
+        match (self.period, self.count.saturating_sub(first)) {
+            (0, _) => self.bits(first),
+            (_, 0) => 0,
+            (_, left) => self.turned(first) & (u64::MAX >> (64 - left.min(64))),
+        }
+    }
+
+    /// The bytes of each member and each held part inside `bytes`, the blocks starting at byte `start`.
     fn held(&self, start: usize, bytes: &Range<usize>) -> impl Iterator<Item = Range<usize>> {
-        let (bytes, size) = (bytes.clone(), self.size);
-        (self.covering(start, &bytes))
+        let (size, part) = (self.size, self.size / PARTS);
+        let members = (self.covering(start, bytes))
             .filter(|&block| self.contains(block))
             .map(move |block| {
                 let at = start + block * size;
-                at.max(bytes.start)..(at + size).min(bytes.end)
-            })
+                at..at + size
+            });
+        let parts = self.partial(start, bytes).flat_map(move |(block, mask)| {
+            let at = start + block * size;
+            (0..PARTS)
+                .filter(move |j| mask >> j & 1 != 0)
+                .map(move |j| at + j * part..at + (j + 1) * part)
+        });
+        let bytes = bytes.clone();
+        (members.chain(parts)).map(move |held| held.start.max(bytes.start)..held.end.min(bytes.end))
     }
 
     /// The membership words that hold `blocks`, each with the bits of `blocks` it holds.
@@ -943,8 +1284,8 @@ mod tests {
             .unwrap()
     }
 
-    /// Readiness compares each fragment of a transfer with each earlier region of other work in its
-    /// allocation and with nothing else: F fragments beside M such regions cost F·M comparisons.
+    /// Readiness compares a fragment of a transfer only with the earlier regions of other work in
+    /// its allocation that overlap it: fragments beside disjoint regions cost no comparison.
     #[test]
     fn compares_fragments_with_other_work() {
         let buffer = allocation(8192);
@@ -985,7 +1326,181 @@ mod tests {
             drop((held, previous, later));
             count
         });
-        assert_eq!(comparisons, [0, 0, 192, 768]);
+        assert_eq!(comparisons, [0, 0, 0, 0]);
+    }
+
+    /// An earlier region is compared with exactly the fragments it overlaps.
+    #[test]
+    fn compares_only_overlapping_fragments() {
+        let buffer = allocation(8192);
+        let fragment = |index: usize| Request::from((buffer.slice(8 * index..8 * index + 4).unwrap(), Read));
+        let held = Lease::acquire([(buffer.slice(0..800).unwrap(), Read)]).unwrap();
+        let mut lease = Lease::new(256);
+        lease.enqueue(&Admission::begin(), (0..256).map(fragment)).unwrap();
+        let requests = lease.regions().collect::<Vec<_>>();
+        let active = requests[0].memory().active().lock().unwrap();
+        let mut count = 0;
+        assert!(!active.blocks(&requests, || count += 1));
+        drop(active);
+        assert_eq!(count, 100);
+        drop((lease, held));
+    }
+
+    /// A small deterministic generator for the property tests.
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+
+        fn access(&mut self) -> Access {
+            if self.below(3) == 0 { Write } else { Read }
+        }
+
+        fn chips(&mut self) -> u8 {
+            1 + self.below(3) as u8
+        }
+    }
+
+    /// Pieces of one queued copy, in a random order: runs of adjacent pieces, overlapping and repeated
+    /// ones, mostly of one access, in either of two allocations.
+    fn pieces(draw: &mut Draw, buffers: &[Buffer; 2]) -> Vec<(usize, Range<usize>, u8, Access)> {
+        let (access, chips) = (draw.access(), draw.chips());
+        let mut pieces = Vec::new();
+        for _ in 0..1 + draw.below(6) {
+            let (memory, size) = (draw.below(2), 8 * (1 + draw.below(4)));
+            let start = 8 * draw.below(48);
+            for at in 0..1 + draw.below(5) {
+                let bytes = start + at * size..start + (at + 1) * size;
+                if bytes.end <= buffers[memory].len() {
+                    let piece_access = if draw.below(8) == 0 { draw.access() } else { access };
+                    let piece_chips = if draw.below(8) == 0 { draw.chips() } else { chips };
+                    pieces.push((memory, bytes, piece_chips, piece_access));
+                }
+            }
+        }
+        for index in (1..pieces.len()).rev() {
+            pieces.swap(index, draw.below(index + 1));
+        }
+        pieces
+    }
+
+    /// Whether `lease`'s queued regions wait for earlier work, in each of `buffers` and as its
+    /// readiness resolves.
+    fn waits(lease: &Lease, buffers: &[Buffer; 2], wakes: &Arc<Wakes>) -> ([bool; 2], bool) {
+        let regions = lease.regions().collect::<Vec<_>>();
+        let blocked = std::array::from_fn(|memory| {
+            let mine = (regions.iter().copied())
+                .filter(|region| region.memory().same(MemoryRef::Device(&buffers[memory].allocation)))
+                .collect::<Vec<_>>();
+            !mine.is_empty() && mine[0].memory().active().lock().unwrap().blocks(&mine, || {})
+        });
+        (blocked, poll(&mut lease.ready(), wakes).is_pending())
+    }
+
+    /// A copy whose pieces coalesce waits for exactly the earlier work it would wait for piece by
+    /// piece: same answers in every allocation, on random pieces and random earlier work.
+    #[test]
+    fn coalesced_pieces_wait_as_pieces_do() {
+        let buffers = [allocation(512), allocation(512)];
+        let wakes = Arc::new(Wakes::default());
+        let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+        let (mut merged, mut blocked) = (0, 0);
+        for _ in 0..2000 {
+            // Earlier work: queued copies and work admitted at once, of random access and chips.
+            let mut earlier = Vec::new();
+            for _ in 0..draw.below(4) {
+                let pieces = pieces(&mut draw, &buffers);
+                let mut lease = Lease::new(pieces.len());
+                let requests = (pieces.iter()).map(|(memory, bytes, chips, access)| {
+                    Request::from((view(&buffers[*memory], bytes.clone(), *chips), *access))
+                });
+                lease.enqueue(&Admission::begin(), requests).unwrap();
+                earlier.push(lease);
+            }
+            for _ in 0..draw.below(3) {
+                let (memory, start) = (draw.below(2), 8 * draw.below(60));
+                let bytes = start..start + 8 * (1 + draw.below(4));
+                if let Ok(lease) = Lease::acquire([(view(&buffers[memory], bytes, draw.chips()), draw.access())]) {
+                    earlier.push(lease);
+                }
+            }
+            let pieces = pieces(&mut draw, &buffers);
+            let request = |(memory, bytes, chips, access): &(usize, Range<usize>, u8, Access)| {
+                Request::from((view(&buffers[*memory], bytes.clone(), *chips), *access))
+            };
+            let admission = Admission::begin();
+            let mut whole = Lease::new(pieces.len());
+            whole.enqueue(&admission, pieces.iter().map(request)).unwrap();
+            let mut single = Lease::new(pieces.len());
+            for piece in &pieces {
+                single.enqueue(&admission, [request(piece)]).unwrap();
+            }
+            drop(admission);
+            assert!(whole.len <= single.len);
+            let answer = waits(&whole, &buffers, &wakes);
+            assert_eq!(answer, waits(&single, &buffers, &wakes), "{pieces:?}");
+            merged += usize::from(whole.len < single.len);
+            blocked += usize::from(answer.1);
+            drop((whole, single, earlier));
+        }
+        // The draws cover both outcomes often: coalesced copies, and copies that wait.
+        assert!(merged > 500 && blocked > 200, "merged {merged}, blocked {blocked}");
+    }
+
+    /// Readiness's search over overlapping regions answers as comparing every pair does, on random
+    /// queued copies beside random earlier work, in each allocation.
+    #[test]
+    fn searched_waits_match_every_pair() {
+        let buffers = [allocation(512), allocation(512)];
+        let mut draw = Draw(0x2545_f491_4f6c_dd1d);
+        let (mut checked, mut blocked) = (0, 0);
+        for _ in 0..2000 {
+            let mut leases = Vec::new();
+            for _ in 0..1 + draw.below(5) {
+                if draw.below(3) == 0 {
+                    let (memory, start) = (draw.below(2), 8 * draw.below(60));
+                    let bytes = start..start + 8 * (1 + draw.below(4));
+                    if let Ok(lease) = Lease::acquire([(view(&buffers[memory], bytes, draw.chips()), draw.access())]) {
+                        leases.push(lease);
+                    }
+                    continue;
+                }
+                let pieces = pieces(&mut draw, &buffers);
+                let mut lease = Lease::new(pieces.len());
+                let requests = (pieces.iter()).map(|(memory, bytes, chips, access)| {
+                    Request::from((view(&buffers[*memory], bytes.clone(), *chips), *access))
+                });
+                lease.enqueue(&Admission::begin(), requests).unwrap();
+                leases.push(lease);
+            }
+            for lease in leases
+                .iter()
+                .filter(|lease| lease.regions().any(|region| region.batch.is_some()))
+            {
+                let regions = lease.regions().collect::<Vec<_>>();
+                for buffer in &buffers {
+                    let mine = (regions.iter().copied())
+                        .filter(|region| region.memory().same(MemoryRef::Device(&buffer.allocation)))
+                        .collect::<Vec<_>>();
+                    if mine.is_empty() {
+                        continue;
+                    }
+                    let active = mine[0].memory().active().lock().unwrap();
+                    let answer = active.blocks(&mine, || {});
+                    assert_eq!(answer, active.blocks_everywhere(&mine));
+                    checked += 1;
+                    blocked += usize::from(answer);
+                }
+            }
+            drop(leases);
+        }
+        // The draws cover both answers often.
+        assert!(checked > 4000 && blocked > 500, "checked {checked}, blocked {blocked}");
     }
 
     /// A slot waits for the conflicting work admitted before it, launches between its transfer's
@@ -1305,6 +1820,31 @@ mod tests {
         }
     }
 
+    /// Runs repeated every period cover the blocks the same runs shifted to each period's start cover.
+    #[test]
+    fn repeated_runs_cover_every_period() {
+        for (period, count) in [(70, 280), (64, 192), (1, 5), (130, 130)] {
+            let runs = [0..1, 3..5, (period / 2)..period, 9..9];
+            let runs: Vec<Range<usize>> = runs
+                .into_iter()
+                .map(|run| run.start.min(period)..run.end.min(period))
+                .collect();
+            let shifted = (0..count)
+                .step_by(period)
+                .flat_map(|start| runs.iter().map(move |run| start + run.start..start + run.end));
+            assert_eq!(
+                Blocks::repeated(64, count, period, runs.clone()).unwrap(),
+                Blocks::new(64, count, shifted).unwrap(),
+                "period {period}"
+            );
+        }
+        assert!(matches!(Blocks::repeated(64, 200, 70, []), Err(Error::Invalid(_))));
+        assert!(matches!(
+            Blocks::repeated(64, 140, 70, std::iter::once(69..71)),
+            Err(Error::Invalid(_))
+        ));
+    }
+
     /// A lease holding some blocks of a view excludes, by each one's access, only accesses reaching
     /// them, admitted at once or queued; its own holds of disjoint blocks do not conflict.
     #[test]
@@ -1428,6 +1968,175 @@ mod tests {
                 let wakes = Arc::new(Wakes::default());
                 assert_eq!(poll(&mut queued.ready(), &wakes).is_pending(), race, "queued");
                 drop((queued, held));
+                race
+            })
+            .count();
+        assert!(
+            (trials / 10..trials * 9 / 10).contains(&races),
+            "{races} races in {trials} trials"
+        );
+    }
+
+    /// Holds of blocks held in part race, refuse other work and subtract exactly where the bytes they hold meet,
+    /// against a byte-level reference on random runs, parts, periods, block sizes and offsets.
+    #[test]
+    fn parted_holds_race_where_held_bytes_meet() {
+        let invalid = |blocks: Result<Blocks>| matches!(blocks, Err(Error::Invalid(_)));
+        assert!(invalid(Blocks::parted(64, 8, 0, [], [])));
+        assert!(invalid(Blocks::parted(64, 8, 4, [], [(4, 1)])));
+        assert!(invalid(Blocks::parted(48, 4, 4, [], [(0, 1)])));
+        // Blocks of one period and blocks named one by one hold the same when neither holds more.
+        let same = |own: Blocks, other: Blocks| {
+            own.difference(&other).unwrap().is_empty() && other.difference(&own).unwrap().is_empty()
+        };
+        // The cut of the last period leaves out what it names past `count`.
+        assert!(same(
+            Blocks::parted(48, 10, 4, [1..2, 3..4], [(0, 0)]).unwrap(),
+            Blocks::new(48, 10, [1..2, 3..4, 5..6, 7..8, 9..10]).unwrap()
+        ));
+        assert!(same(
+            Blocks::parted(64, 2, 4, [], [(3, 1)]).unwrap(),
+            Blocks::new(64, 2, []).unwrap()
+        ));
+        assert!(!same(
+            Blocks::parted(64, 8, 4, [], [(3, 1)]).unwrap(),
+            Blocks::new(64, 8, []).unwrap()
+        ));
+        assert_eq!(
+            Blocks::parted(64, 2, 4, std::iter::once(3..4), [(0, 1)]).unwrap(),
+            Blocks::parted(64, 2, 4, [], [(0, 1)]).unwrap()
+        );
+        // Whole parts fold into runs, and parts of a run are its own.
+        assert_eq!(
+            Blocks::parted(64, 8, 4, std::iter::once(1..2), [(2, u32::MAX), (3, 3), (1, 4)]).unwrap(),
+            Blocks::parted(64, 8, 4, std::iter::once(1..3), [(3, 1), (3, 2)]).unwrap()
+        );
+        let part = |period, parts| Blocks::parted(64, 8, period, [], parts).unwrap();
+        assert!(invalid(part(4, [(0, 1)]).difference(&part(2, [(0, 2)]))));
+        assert!(invalid(
+            part(4, [(0, 1)]).difference(&Blocks::new(64, 8, std::iter::once(4..5)).unwrap())
+        ));
+        let len = 8192;
+        let buffer = allocation(len);
+        let mut draw = Draw(0x51_7cc1_b727_220a);
+        // A side: its view's start, its blocks and period, and the buffer bytes they hold.
+        let side = |draw: &mut Draw, size: usize, skew: usize, shape: Option<(usize, usize)>| {
+            let (period, count) = shape.unwrap_or_else(|| {
+                let period = 1 + draw.below(8);
+                (period, period * (1 + draw.below(4)) + draw.below(period))
+            });
+            let start = 8 * draw.below((len - count * size) / 8) + skew;
+            let runs = (0..draw.below(3))
+                .map(|_| {
+                    let from = draw.below(period);
+                    from..from + 1 + draw.below(period - from)
+                })
+                .collect::<Vec<_>>();
+            let parts = (0..draw.below(6))
+                .map(|_| {
+                    let mask = match draw.below(6) {
+                        0 => u32::MAX,
+                        1 => 0,
+                        _ => (0..1 + draw.below(4)).fold(0, |mask, _| mask | (1 << draw.below(32))),
+                    };
+                    (draw.below(period), mask)
+                })
+                .collect::<Vec<_>>();
+            let blocks = Blocks::parted(size, count, period, runs.clone(), parts.clone()).unwrap();
+            let mut held = vec![false; len];
+            for block in 0..count {
+                let place = block % period;
+                let whole = runs.iter().any(|run| run.contains(&place));
+                let mask = (parts.iter())
+                    .filter(|&&(named, _)| named == place)
+                    .fold(0, |mask, &(_, bits)| mask | bits);
+                for byte in 0..size {
+                    held[start + block * size + byte] = whole || mask >> (byte / (size / 32)) & 1 != 0;
+                }
+            }
+            (start, blocks, period, held)
+        };
+        let wakes = Arc::new(Wakes::default());
+        let trials = 2000;
+        let races = (0..trials)
+            .filter(|trial| {
+                // Some pairs differ in block size, or shift one view by part of a block.
+                let first = side(&mut draw, 64, 0, None);
+                let size = if trial % 8 == 5 { 128 } else { 64 };
+                let second = side(&mut draw, size, usize::from(trial % 4 == 3) * 3, None);
+                let race = (first.3.iter().zip(&second.3)).any(|(&left, &right)| left && right);
+                let [left, right] = [&first, &second]
+                    .map(|(start, blocks, ..)| buffer.slice(*start..*start + blocks.count * blocks.size).unwrap());
+                let holds = [
+                    Hold::blocks(left, Write, &first.1).unwrap(),
+                    Hold::blocks(right, Read, &second.1).unwrap(),
+                ];
+                assert_eq!(
+                    Lease::acquire(holds).is_err(),
+                    race,
+                    "one lease: {:?} {:?}",
+                    first.1,
+                    second.1
+                );
+                let held = Lease::acquire([holds[0]]).unwrap();
+                assert_eq!(Lease::acquire([holds[1]]).is_err(), race, "two leases");
+                let mut queued = Lease::new(1);
+                queued.enqueue(&Admission::begin(), [Request::from(holds[1])]).unwrap();
+                assert_eq!(poll(&mut queued.ready(), &wakes).is_pending(), race, "queued");
+                // A transfer meets the hold exactly where it covers a byte the hold holds.
+                let from = draw.below(len - 1);
+                let bytes = from..from + 1 + draw.below((len - from).min(200));
+                let reached = first.3[bytes.clone()].iter().any(|&held| held);
+                let view = buffer.slice(bytes.clone()).unwrap();
+                assert_eq!(
+                    Lease::new(1).extend([(view, Read)]).is_err(),
+                    reached,
+                    "transfer {bytes:?}"
+                );
+                let mut transfer = Lease::new(1);
+                transfer
+                    .enqueue(&Admission::begin(), [Request::from((view, Read))])
+                    .unwrap();
+                assert_eq!(
+                    poll(&mut transfer.ready(), &wakes).is_pending(),
+                    reached,
+                    "queued transfer"
+                );
+                drop((transfer, queued, held));
+                // Of one geometry and period, a difference keeps exactly the bytes the other side does not hold.
+                let (count, period) = (first.1.count, first.2);
+                let other = side(&mut draw, 64, 0, Some((period, count)));
+                let own = |side: &(usize, Blocks, usize, Vec<bool>)| side.3[side.0..side.0 + count * 64].to_vec();
+                let kept = (own(&first).iter().zip(own(&other)))
+                    .map(|(&left, right)| left && !right)
+                    .collect::<Vec<_>>();
+                let places = kept.chunks(64).take(period).enumerate();
+                let runs = places.clone().filter(|(_, bytes)| bytes.iter().all(|&kept| kept));
+                let masks = places.map(|(place, bytes)| {
+                    (
+                        place,
+                        (0..32).filter(|&j| bytes[2 * j]).fold(0, |mask, j| mask | 1 << j),
+                    )
+                });
+                let expected = Blocks::parted(64, count, period, runs.map(|(place, _)| place..place + 1), masks);
+                assert_eq!(first.1.difference(&other.1).unwrap(), expected.unwrap(), "difference");
+                let overlap = kept != own(&first);
+                assert_eq!(first.1.overlaps(&other.1).unwrap(), overlap, "overlaps");
+                let view = buffer.slice(first.0..first.0 + count * 64).unwrap();
+                let one = [
+                    Hold::blocks(view, Write, &first.1).unwrap(),
+                    Hold::blocks(view, Read, &other.1).unwrap(),
+                ];
+                assert_eq!(Lease::acquire(one).is_err(), overlap, "one view");
+                // Over views shifted by some blocks, the shift turns one period over the other.
+                let turn = draw.below(count);
+                let met = (own(&first).iter().skip(turn * 64).zip(own(&other))).any(|(&left, right)| left && right);
+                let views = [0, turn].map(|block| buffer.slice(block * 64..(block + count) * 64).unwrap());
+                let turned = [
+                    Hold::blocks(views[0], Write, &first.1).unwrap(),
+                    Hold::blocks(views[1], Read, &other.1).unwrap(),
+                ];
+                assert_eq!(Lease::acquire(turned).is_err(), met, "turned by {turn}");
                 race
             })
             .count();

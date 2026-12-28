@@ -282,4 +282,14 @@ pub enum SwitchError {
         /// The first output slice whose snooped input-lane set differs between the two derivations.
         out_slice_lane: usize,
     },
+    /// OutTime carries padding of an axis moved from InSlice. The snoop bitmap names only live
+    /// input lanes, so the switch delivers the moved axis's live cells and nothing for its padding.
+    #[error(
+        "Switch moves {moved} from input Slice to output Time with its padding, but a switch delivers only the live \
+         cells it moves: write OutTime with the moved axis's live extent"
+    )]
+    MovedPadding {
+        /// The OutTime entry the switch fills from InSlice.
+        moved: Mapping,
+    },
 }

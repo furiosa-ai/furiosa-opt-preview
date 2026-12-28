@@ -26,16 +26,13 @@ pub(crate) trait Engine {
     fn complete(&mut self, done: impl FnMut(u64, Result<()>)) -> Result<()>;
 }
 
-/// A firmware copy retaining the registration table it walks until completion.
+/// A firmware copy retaining any host registration table it walks until completion.
 pub(crate) struct Copy {
     cluster: usize,
-    direction: Direction,
-    registration: Arc<Registration>,
-    host: usize,
-    /// Where the cluster sees its chip's memory, which the registration's table lies in.
-    window: u64,
-    device: u64,
+    source: u64,
+    destination: u64,
     len: u64,
+    _registration: Option<Arc<Registration>>,
 }
 
 impl Copy {
@@ -48,26 +45,34 @@ impl Copy {
         device: u64,
         len: u64,
     ) -> Self {
+        let offset = u32::try_from(host).expect("a mapped allocation spans at most u32::MAX bytes");
+        let host = registration.operand(window, cluster, offset);
+        let Segment { src, dst, len } = direction.segment(host, device, len);
         Self {
             cluster,
-            direction,
-            registration,
-            host,
-            window,
-            device,
+            source: src,
+            destination: dst,
             len,
+            _registration: Some(registration),
+        }
+    }
+
+    pub(crate) fn device(cluster: usize, source: u64, destination: u64, len: u64) -> Self {
+        Self {
+            cluster,
+            source,
+            destination,
+            len,
+            _registration: None,
         }
     }
 
     /// The request that has the cluster run this copy.
     fn request(&self) -> furiosa_opt_ipc::Copy {
-        let offset = u32::try_from(self.host).expect("a mapped allocation spans at most u32::MAX bytes");
-        let host = self.registration.operand(self.window, self.cluster, offset);
-        let Segment { src, dst, len } = self.direction.segment(host, self.device, self.len);
         furiosa_opt_ipc::Copy {
-            source: src,
-            destination: dst,
-            len,
+            source: self.source,
+            destination: self.destination,
+            len: self.len,
         }
     }
 }
@@ -181,5 +186,20 @@ mod tests {
         assert!(copies.mailboxes.is_empty());
         assert!(matches!(results.as_slice(), [(1, Err(Error::Device(_)))]));
         assert!(copies.submit(std::iter::once((2, &copy))).is_err());
+    }
+
+    /// A device copy encodes its local source, destination, and length directly into the IPC copy.
+    #[test]
+    fn encodes_device_copy_request() {
+        let copy = Copy::device(1, 0x1000_0000, 0x2000_0000, 4096);
+        assert_eq!(copy.cluster, 1);
+        assert_eq!(
+            copy.request(),
+            furiosa_opt_ipc::Copy {
+                source: 0x1000_0000,
+                destination: 0x2000_0000,
+                len: 4096,
+            }
+        );
     }
 }

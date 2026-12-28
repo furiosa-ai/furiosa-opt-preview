@@ -17,6 +17,13 @@ How entries are written:
 
 ## [Unreleased]
 
+### Added
+
+- `HbmBuffer::copy`, `HbmBufferSlice::copy` and `device.pdma.copy(pairs)` copy device memory to
+  device memory on the same chips without passing through the host. The first two return a fresh
+  buffer, or write an existing one with `.output(to)`; the last runs a batch of slice pairs in one
+  copy. Overlapping pairs are refused with `Busy`.
+
 ### Changed
 
 - A build reads a kernel that any earlier build compiled from the same request, also after a
@@ -39,6 +46,15 @@ How entries are written:
 - Kernel compilation runs within cargo's job limit: the workers of every crate that cargo builds at
   once together take at most `-j` jobs, as rustc's own code generation does. Each crate ran as many
   workers as the machine has CPUs, so a build that changed most kernels could run out of memory.
+- A function whose deepest chain of task calls needs more stack than the firmware's task stack fails
+  to compile, naming the chain, instead of overwriting the firmware's memory when it runs: the
+  driver bounds the chain, a call through a pointer counted at its reserve, where it bounded each
+  frame alone. The task library no longer formats floats, which no task does.
+- A function runs as one chunk while its task code takes up to 2,621,440 B a cluster, up from
+  2,162,688 B: the firmware keeps its task stack, TUC profile queue and translation tables below the
+  task library's shared fields, and task code takes the scratchpad from them to its end. A function
+  between the two sizes no longer splits into chunks that the firmware copies around each launch.
+  The task stack is 128 KiB, of which the deepest task measured takes 30 KB.
 - Kernels with thousands of DMAs compile faster: the completion-id analysis, which reruns once per
   coloring round, no longer redoes work an earlier test decides, lowers no code on its visits and
   keeps the DMA-holding entries indexed. The emitted images are unchanged.
@@ -53,6 +69,30 @@ How entries are written:
   reading memory no trip writes, no longer waits for its previous trip: its trips take up to four
   windows of completion ids, a trip waits only for its own window, and a reader after the loop
   waits for all of them.
+- On the fixed schedule the cluster sync that publishes a gather's or scatter's output waits for the
+  first operator that uses that output, as a tensor DMA's already did. It sat right behind the
+  transfer, so every later command of the cluster waited for the transfer and for each transfer
+  queued before it.
+- A PE core that waits for a PCIe copy first hands the TUC the commands queued before the wait, up
+  to the first sync not yet met. An acquire still pending when the wait began held the TUC until
+  the copy landed, though its partner had released long before.
+- The DRAM a transfer reads stays allocated until the first command that waits for the transfer.
+  A later tensor could take that storage at the transfer's estimated end, and its writer then
+  waited for the whole transfer in the middle of the command stream. Kernels may use more DRAM.
+- A gather or scatter whose offsets the engine copies into each PE's index area copies them to lists
+  that no transfer in flight still reads, where the area has such lists, and waits for an earlier
+  such transfer only where it takes that transfer's lists: it waited for every earlier one still in
+  flight. A windowed slice gather that a pass issues after its other gathers and scatters no longer
+  first waits on each of their completion ids.
+- On the fixed schedule a command waits for a Main or Sub command only where it reads or reuses
+  what that command holds. A command whose estimated end had passed was waited ahead of the next
+  instruction's own waits, so a DMA wait, the core's read of a landed value and the cluster
+  releases after them waited as long as the command ran past its estimate.
+- A gather or scatter whose byte offsets fill more index lists a PE than one descriptor names
+  (2,048 offsets) copies every segment's list before its payloads run, and the commands after it
+  issue once those copies land. Each segment's copy waited for the previous segment's payload, so
+  the commands after the transfer issued only when all its segments but the last had completed. A
+  PE's index area holds 96 lists of 64 offsets, and a cluster 40 DMA descriptor slots (64 before).
 - A gather or scatter copies each PE's index list in the order its index tensor stores the list: a
   gather read the list in the order of the slices it fills, and a scatter whose tensor stores a
   dimension's positions apart read it against that order. A list stored row by row, such as a
@@ -77,15 +117,6 @@ How entries are written:
   reader waits for the store on its own cluster, and neither cluster stops at a cluster sync for it.
   A store that the other cluster reads, or whose bytes a core reads where they lie (a gather's
   `prefix` counts or checked slice offsets), stays published.
-- A function whose deepest chain of task calls needs more stack than the firmware's task stack fails
-  to compile, naming the chain, instead of overwriting the firmware's memory when it runs: the
-  driver bounds the chain, a call through a pointer counted at its reserve, where it bounded each
-  frame alone. The task library no longer formats floats, which no task does.
-- A function runs as one chunk while its task code takes up to 2,621,440 B a cluster, up from
-  2,162,688 B: the firmware keeps its task stack, TUC profile queue and translation tables below the
-  task library's shared fields, and task code takes the scratchpad from them to its end. A function
-  between the two sizes no longer splits into chunks that the firmware copies around each launch.
-  The task stack is 128 KiB, of which the deepest task measured takes 30 KB.
 - A gather by byte offsets and a `prefix` count that the kernel stored, such as a step's block
   table, reads them where they lie once their store is published, as it reads a launch input's:
   the core syncs on the table once, before its first reader, instead of before every gather, and a
@@ -267,9 +298,18 @@ How entries are written:
   `chip_shuffle` or `cluster_swap` redistribution or a `to_dm_view` copy, moves only the live
   slices: the PE where the live slices end moves its live part, and a PE holding only padding
   issues nothing. It moved the whole padded extent, so 160 live slices of 256 cost as much as 256.
+- A command over a group of tiles that a loop lands one a trip, such as `tile::<m![T / 4], 1, ..>(g)`
+  of a table landed by `tile::<m![T], 1, ..>(t)`, waits only for the landings of its own tiles,
+  when the landing's completion windows divide into the groups. It waited for every landing.
 
 ### Added
 
+- `HbmTensorView::to_dm_prefix::<Row, ..>(dma, dst, count)`, `DmTensorView::to_hbm_prefix` and
+  `DmTensorView::to_dm_prefix` move positions `[0, count)` of the axis `Row` into a view and leave
+  the view's other positions as they were, `count` a value known only at run time (a launch count
+  or an expression of it): a landing, store or copy of the live rows costs their bytes, not the
+  tensor's. `Row` must not be the innermost run of contiguous cells, and the transfer must be
+  between HBM and DM or within DM.
 - `DmTensorView::reinterpret::<D2, Element2>()` reads a view's bytes as another scalar, each
   slice's laid out as `Element2`, without moving data: one landing of bytes can hold a weight's
   codes and its scales, each read as its own scalar. The two layouts must span the same bytes of a
@@ -336,8 +376,19 @@ How entries are written:
   its register operand and writes the next version compiles: its trips alternate two register
   areas. It failed with an allocation that waited for the current version to die.
 
+
 ### Fixed
 
+- `vector_log` configures the sub context's registers for its own write, as a VRF store from the main
+  context does, and waits for a sub-context command still using them. It ran on the registers that
+  the last sub-context command left, also one of an earlier launch, so a log after a vector pass on
+  `device.sub` could store wrong tags.
+- A kernel that writes blocks of a `&mut Slice` and reads a scalar of another launch input, such as
+  a second slice's `len()`, compiles. It failed with "neither an unwritten launch input nor synced
+  to the core", as if a block could overlap the other input, which a launch refuses.
+- A gather by SPM positions takes a runtime prefix, `by_positions::<..>(&positions).prefix::<..>(
+  &lengths, offset)` with or without `overfetch()`, as a gather by byte offsets does: it lands the
+  entries the positions below each batch's length name. It failed to compile, expecting byte offsets.
 - A gather or scatter of a slice by byte offsets, checked or `unchecked`, waits for its index list
   to land before its payload reads it, as a gather of a tensor does. It relied on the DMA queue
   running the list's copy first, which does not order the payload's read of the list after the
@@ -487,6 +538,21 @@ How entries are written:
   checking the count. They were dropped when the count ended the loop before its static bound, so
   a DMA after the loop could start without the wait queued for it and read a vector engine output
   before the engine wrote it.
+- A contraction committed with `commit_prefix` counts any number of rows its command holds, such as
+  every row of a 384-row tile streamed against weights in the TRF: a count only shortens the
+  command's iterators. It was refused above 128 rows with "runtime row capacity must be in 1..=128".
+- `to_trf_prefix` over a digit that the fetch's switch brings in from Slice, such as 16-row units of
+  rows landed a quarter a slice and turned by `InterTranspose`, is refused with the rule: each
+  sending slice holds another count of those rows, and a count sets one limit for every slice.
+  Count whole digits the fetch streams (the quarters) and count the reads of the TRF finer. It
+  failed in LIR with "outermost fill iterator .. is not the 8 MAC rows".
+- A contraction counted over row groups that its inter-slice reduce promotes takes a vector operand
+  that is constant over the row groups and the digits beside them and changes past them, such as a
+  scale a block of outputs: the count shortens that operand's iterator too. It was refused with
+  "operand iterators [..] merge the 8 row groups with another digit".
+- A command that only fetches, switches and commits, such as a spread of each row's scales over
+  slices, takes `commit_prefix` with a runtime count. It was refused with "runtime rows require
+  either a contraction or a vector pass".
 
 ## [v0.9.0]
 

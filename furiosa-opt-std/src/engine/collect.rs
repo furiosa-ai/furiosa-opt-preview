@@ -15,7 +15,7 @@ use furiosa_opt_lower::{
 use furiosa_opt_macro::primitive;
 use std::marker::PhantomData;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Cpu, Npu};
 use crate::constraints;
 use crate::context::*;
 use crate::engine::vector::scalar::VeScalar;
@@ -23,7 +23,7 @@ use crate::engine::{CanApplyCollect, CanApplyToTrf, CanApplyToVrf};
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
-use crate::tensor::memory::{TrfTensor, VrfTensor};
+use crate::tensor::memory::{HbmTensor, TrfTensor, VrfTensor};
 use crate::tensor::tu::{Position, TuTensor};
 
 /// After the switch engine's collect engine (32-byte packet normalized).
@@ -53,6 +53,7 @@ impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet:
             device,
             inner,
             _position: PhantomData,
+            written: None,
         }
     }
 }
@@ -102,6 +103,101 @@ impl<'l, const T: Tu, P: CanApplyToTrf, D: Scalar, Chip: M, Cluster: M, Slice: M
         }
         TrfTensor::new(inner)
     }
+}
+
+impl<'l, const T: Tu, P: CanApplyToTrf, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
+    TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, Cpu>
+{
+    /// Stores a per-cluster live prefix of a Time axis, clamped to its static capacity; the
+    /// register file past each cluster's count holds unspecified values (zero here).
+    #[primitive(TuTensor::to_trf_prefix_cluster)]
+    pub fn to_trf_prefix_cluster<Row: M, Lane: M, Element: M, Lengths: M>(
+        self,
+        counts: &HbmTensor<i32, Chip, Lengths, Cpu>,
+    ) -> TrfTensor<D, Chip, Cluster, Slice, Lane, Element, Cpu> {
+        verify_to_trf_prefix_cluster::<D, Cluster, Lane, Time, Packet, Element, Lengths>();
+        let counts = counts.view().to_vec();
+        let chip_live = Chip::SIZE > 1 && !Chip::to_value().is_broadcast();
+        let chips = if chip_live { Chip::SIZE } else { 1 };
+        let mut inner = Tensor::zeroed();
+        for chip in 0..chips {
+            for cluster in 0..Cluster::SIZE {
+                let count = usize::try_from(counts[chip * Cluster::SIZE + cluster])
+                    .unwrap_or(0)
+                    .min(Row::SIZE);
+                for row in 0..count {
+                    match (chip_live, Cluster::SIZE > 1) {
+                        (true, true) => inner
+                            .view_mut()
+                            .tile_derived::<Chip, 1>(chip)
+                            .tile_derived::<Cluster, 1>(cluster)
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(
+                                self.inner
+                                    .view()
+                                    .tile_derived::<Chip, 1>(chip)
+                                    .tile_derived::<Cluster, 1>(cluster)
+                                    .tile_derived::<Row, 1>(row),
+                                false,
+                            ),
+                        (true, false) => inner
+                            .view_mut()
+                            .tile_derived::<Chip, 1>(chip)
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(
+                                self.inner
+                                    .view()
+                                    .tile_derived::<Chip, 1>(chip)
+                                    .tile_derived::<Row, 1>(row),
+                                false,
+                            ),
+                        (false, true) => inner
+                            .view_mut()
+                            .tile_derived::<Cluster, 1>(cluster)
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(
+                                self.inner
+                                    .view()
+                                    .tile_derived::<Cluster, 1>(cluster)
+                                    .tile_derived::<Row, 1>(row),
+                                false,
+                            ),
+                        (false, false) => inner
+                            .view_mut()
+                            .tile_derived::<Row, 1>(row)
+                            .transpose(self.inner.view().tile_derived::<Row, 1>(row), false),
+                    }
+                }
+            }
+        }
+        TrfTensor::new(inner)
+    }
+}
+
+impl<'l, const T: Tu, P: CanApplyToTrf, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
+    TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, Npu>
+{
+    /// Stores a per-cluster live prefix of a Time axis on the device.
+    #[primitive(TuTensor::to_trf_prefix_cluster)]
+    pub fn to_trf_prefix_cluster<Row: M, Lane: M, Element: M, Lengths: M>(
+        self,
+        _counts: &HbmTensor<i32, Chip, Lengths, Npu>,
+    ) -> TrfTensor<D, Chip, Cluster, Slice, Lane, Element, Npu> {
+        verify_to_trf_prefix_cluster::<D, Cluster, Lane, Time, Packet, Element, Lengths>();
+        panic!("a per-cluster prefix is read on the device, not by the host")
+    }
+}
+
+fn verify_to_trf_prefix_cluster<D: Scalar, Cluster: M, Lane: M, Time: M, Packet: M, Element: M, Lengths: M>() {
+    assert!(
+        Cluster::SIZE == 1 || !Cluster::to_value().is_broadcast(),
+        "per-cluster prefix requires a non-broadcast Cluster axis"
+    );
+    assert!(
+        Lengths::to_value().has_no_padding() && Lengths::SIZE == Cluster::SIZE,
+        "per-cluster prefix counts must hold one unpadded i32 per cluster"
+    );
+    verify_to_trf::<D, Lane, Time, Packet, Element>();
 }
 // ANCHOR_END: collect_to_trf
 

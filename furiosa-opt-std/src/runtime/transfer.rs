@@ -1,10 +1,11 @@
-//! Untyped host-HBM copies: `to_hbm` on host bytes and `to_host` on device bytes, as tensors move.
+//! Untyped copies: `to_hbm` on host bytes, `to_host` on device bytes, as tensors move, and `copy`
+//! between device bytes.
 
 use std::future::Future;
 
 use super::{
     HbmBuffer, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Kind, Prepared,
-    Submitted, Work,
+    Region, Submitted, Work,
 };
 use crate::Error;
 use crate::backend::Backend;
@@ -35,6 +36,18 @@ impl<B: Backend> DmaContext<{ Dma::Pcie }, B> {
                 .into_iter()
                 .map(|(from, host)| (from.into(), host.into()))
                 .collect(),
+        })
+    }
+
+    /// Copies existing HBM slices into existing HBM slices of the same chips in one runtime copy.
+    /// A length or chip mismatch in any pair refuses the whole batch before copying.
+    pub fn copy<'a>(
+        &'a mut self,
+        pairs: impl IntoIterator<Item = (impl Into<HbmBufferSlice<'a, B>>, impl Into<HbmBufferSliceMut<'a, B>>)>,
+    ) -> Prepared<Copy<'a, B>> {
+        Prepared::new(Copy {
+            device: self.device(),
+            pairs: pairs.into_iter().map(|(from, to)| (from.into(), to.into())).collect(),
         })
     }
 }
@@ -84,6 +97,34 @@ impl<B: Backend> Work for Read<'_, B> {
     }
 }
 
+/// A batch of copies within HBM, as a [`Prepared`] holds it; see [`DmaContext::copy`].
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Copy<'a, B: Backend> {
+    device: &'a B::Device,
+    pairs: Vec<(HbmBufferSlice<'a, B>, HbmBufferSliceMut<'a, B>)>,
+}
+
+impl<B: Backend> Work for Copy<'_, B> {
+    type Output = ();
+    type Future = impl Future<Output = Result<(), Error>> + Send + 'static;
+
+    fn submit(self) -> Submitted<Self::Future> {
+        let copied = if (self.pairs.iter()).any(|(from, to)| from.region.bytes.len() != to.region.bytes.len()) {
+            Err(Error::Invalid(
+                "the source and destination slices have different lengths",
+            ))
+        } else if self.pairs.iter().any(|(from, to)| from.region.chips != to.region.chips) {
+            Err(Error::Invalid(
+                "the source and destination slices select different chips",
+            ))
+        } else {
+            Ok(B::copy(self.device, self.pairs))
+        };
+        Submitted(async move { copied?.await })
+    }
+}
+
 impl HostBuffer {
     /// Prepares a copy of these bytes to HBM; see [`HostBufferSlice::to_hbm`].
     pub fn to_hbm<'t, B: Backend>(&'t self, dma: &'t mut DmaContext<{ Dma::Pcie }, B>) -> Prepared<ToHbm<'t, B>> {
@@ -106,6 +147,11 @@ impl<B: Backend> HbmBuffer<B> {
     pub fn to_host<'t>(&'t self, dma: &'t mut DmaContext<{ Dma::Pcie }, B>) -> Prepared<ToHost<'t, B>> {
         HbmBufferSlice::from(self).to_host(dma)
     }
+
+    /// Prepares a copy of this buffer within the device; see [`HbmBufferSlice::copy`].
+    pub fn copy<'t>(&'t self, dma: &'t mut DmaContext<{ Dma::Pcie }, B>) -> Prepared<CopyToHbm<'t, B>> {
+        HbmBufferSlice::from(self).copy(dma)
+    }
 }
 
 impl<'t, B: Backend> HbmBufferSlice<'t, B> {
@@ -114,6 +160,13 @@ impl<'t, B: Backend> HbmBufferSlice<'t, B> {
     /// [`HostBuffer`], `.output(to)` into host bytes of exactly its length.
     pub fn to_host(self, dma: &'t mut DmaContext<{ Dma::Pcie }, B>) -> Prepared<ToHost<'t, B>> {
         Prepared::new(ToHost { from: self, dma })
+    }
+
+    /// Prepares a copy of this memory within its chips, once the conflicting device work submitted
+    /// before it ended: `.await` copies every chip's part into a fresh [`HbmBuffer`], `.output(to)`
+    /// into existing memory of the same length on the same chips.
+    pub fn copy(self, dma: &'t mut DmaContext<{ Dma::Pcie }, B>) -> Prepared<CopyToHbm<'t, B>> {
+        Prepared::new(CopyToHbm { from: self, dma })
     }
 }
 
@@ -184,5 +237,43 @@ impl<'t, B: Backend> Prepared<ToHost<'t, B>> {
     pub fn output(self, to: impl Into<HostBufferSliceMut<'t>>) -> Prepared<Read<'t, B>> {
         let ToHost { from, dma } = self.into_work();
         dma.to_host([(from, to.into())])
+    }
+}
+
+/// A copy of bytes within HBM, as a [`Prepared`] holds it; see [`HbmBufferSlice::copy`].
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct CopyToHbm<'t, B: Backend> {
+    from: HbmBufferSlice<'t, B>,
+    dma: &'t mut DmaContext<{ Dma::Pcie }, B>,
+}
+
+impl<B: Backend> Work for CopyToHbm<'_, B> {
+    type Output = HbmBuffer<B>;
+    type Future = impl Future<Output = Result<HbmBuffer<B>, Error>> + Send + 'static;
+
+    fn submit(self) -> Submitted<Self::Future> {
+        let device = self.dma.device();
+        let copied = if self.from.region.chips != Region::whole(self.from.buffer).chips {
+            Err(Error::Invalid("a fresh buffer spans every chip of the device"))
+        } else {
+            B::alloc(device, Kind::Dram, self.from.region.bytes.len()).map(|buffer| {
+                let mut buffer = HbmBuffer::new(buffer);
+                (B::copy(device, vec![(self.from, (&mut buffer).into())]), buffer)
+            })
+        };
+        Submitted(async move {
+            let (copied, buffer) = copied?;
+            copied.await?;
+            Ok(buffer)
+        })
+    }
+}
+
+impl<'t, B: Backend> Prepared<CopyToHbm<'t, B>> {
+    /// Copies into `to`, a buffer or a [`HbmBuffer::slice_mut`] of one, instead of a fresh buffer.
+    pub fn output(self, to: impl Into<HbmBufferSliceMut<'t, B>>) -> Prepared<Copy<'t, B>> {
+        let CopyToHbm { from, dma } = self.into_work();
+        dma.copy([(from, to.into())])
     }
 }

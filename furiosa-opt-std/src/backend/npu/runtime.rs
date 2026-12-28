@@ -86,6 +86,25 @@ impl Runtime for Npu {
         async move { Ok(read?.await?) }
     }
 
+    fn copy<'a>(
+        device: &Self::Device,
+        pairs: Vec<(HbmBufferSlice<'a, Self>, HbmBufferSliceMut<'a, Self>)>,
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let mut pieces = Vec::with_capacity(pairs.len());
+        let copied = pairs
+            .into_iter()
+            .try_for_each(|(from, to)| {
+                let chips = from.region.chips;
+                let views = (from.buffer.slice(from.region.bytes)?.chips())
+                    .zip(to.buffer.slice_mut(to.region.bytes)?.chips())
+                    .enumerate();
+                pieces.extend(views.filter(|(rank, _)| chips & 1 << rank != 0).map(|(_, view)| view));
+                Ok::<_, Error>(())
+            })
+            .map(|()| device.device.copy(pieces));
+        async move { Ok(copied?.await?) }
+    }
+
     fn synchronize(device: &Self::Device) -> impl Future<Output = Result<(), Error>> + Send + use<> {
         let synchronized = device.device.synchronize();
         async move { Ok(synchronized.await?) }
@@ -168,6 +187,52 @@ impl Allocation for rt::Buffer {
 
     fn alias(&self, bytes: impl RangeBounds<usize>) -> Result<Self, Error> {
         Ok(rt::Buffer::alias(self, bytes)?)
+    }
+
+    unsafe fn limit_launch(&mut self, size: usize, runs: &[std::ops::Range<usize>]) -> Result<(), Error> {
+        if size == 0 || !self.len().is_multiple_of(size) {
+            return Err(Error::Invalid("blocks must tile the launch view"));
+        }
+        let blocks = rt::Blocks::new(size, self.len() / size, runs.iter().cloned())?;
+        // SAFETY: the caller guarantees these are all blocks reached through this view.
+        Ok(unsafe { rt::Buffer::limit_launch(self, blocks) }?)
+    }
+
+    unsafe fn limit_launch_reads(&mut self, size: usize, runs: &[std::ops::Range<usize>]) -> Result<(), Error> {
+        if size == 0 || !self.len().is_multiple_of(size) {
+            return Err(Error::Invalid("blocks must tile the launch view"));
+        }
+        let blocks = rt::Blocks::new(size, self.len() / size, runs.iter().cloned())?;
+        // SAFETY: the caller guarantees the view's kernels only read these blocks.
+        Ok(unsafe { rt::Buffer::limit_launch_reads(self, blocks) }?)
+    }
+
+    unsafe fn limit_launch_chips(
+        &mut self,
+        size: usize,
+        period: usize,
+        chips: &[(
+            (&[std::ops::Range<usize>], &[(usize, u32)]),
+            (&[std::ops::Range<usize>], &[(usize, u32)]),
+        )],
+    ) -> Result<(), Error> {
+        if size == 0 || !self.len().is_multiple_of(size) {
+            return Err(Error::Invalid("blocks must tile the launch view"));
+        }
+        let blocks = |(runs, parts): (&[std::ops::Range<usize>], &[(usize, u32)])| {
+            rt::Blocks::parted(
+                size,
+                self.len() / size,
+                period,
+                runs.iter().cloned(),
+                parts.iter().copied(),
+            )
+        };
+        let chips = (chips.iter())
+            .map(|&(held, read)| Ok((blocks(held)?, blocks(read)?)))
+            .collect::<Result<Vec<_>, rt::Error>>()?;
+        // SAFETY: the caller guarantees each chip's kernels reach only its blocks and only read the second set.
+        Ok(unsafe { rt::Buffer::limit_launch_chips(self, chips) }?)
     }
 
     fn join(&mut self, other: &Self) -> bool {

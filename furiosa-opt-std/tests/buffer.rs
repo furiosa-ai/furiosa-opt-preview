@@ -273,6 +273,10 @@ async fn batches_accept_empty_input() -> Result<(), Error> {
         .pdma
         .to_hbm(std::iter::empty::<(&[u8], &mut HbmBuffer<Cpu>)>())
         .await?;
+    device
+        .pdma
+        .copy(std::iter::empty::<(&HbmBuffer<Cpu>, &mut HbmBuffer<Cpu>)>())
+        .await?;
     // Then
     assert_eq!(device.memory().usage().available, available);
     Ok(())
@@ -387,5 +391,151 @@ fn views_refuse_other_lengths() -> Result<(), Error> {
     assert!(invalid(HostTensorView::<i32, m![A]>::try_from(host.slice(..60)?)));
     assert!(invalid(HostTensorViewMut::<i32, m![A]>::try_from(host.slice_mut(..)?)));
     assert!(HostTensorView::<i32, m![A]>::try_from(host.slice(4..)?).is_ok());
+    Ok(())
+}
+
+/// Device-to-device copies allocate fresh buffers or overwrite existing slices, preserving unselected bytes and ordering after writes.
+#[tokio::test]
+async fn copies_hbm_buffers_and_slices_to_fresh_or_existing_memory() -> Result<(), Error> {
+    let mut device = Device::<Cpu>::new(Topology { chips: 2, pes: 8 })?;
+    let mut src = HostBufferSlice::from(&[1, 2, 3, 4, 11, 12, 13, 14])
+        .to_hbm(&mut device.pdma)
+        .await?;
+
+    let cloned = src.copy(&mut device.pdma).await?;
+    assert_eq!(
+        cloned.to_host(&mut device.pdma).await?[..],
+        [1, 2, 3, 4, 11, 12, 13, 14]
+    );
+
+    let sub = src.slice(.., 1..3)?.copy(&mut device.pdma).await?;
+    assert_eq!(sub.to_host(&mut device.pdma).await?[..], [2, 3, 12, 13]);
+
+    let available = device.memory().usage().available;
+    assert!(invalid(src.slice(0, 1..3)?.copy(&mut device.pdma).await));
+    assert_eq!(device.memory().usage().available, available);
+
+    let mut dst = HostBufferSlice::from(&[99; 8]).to_hbm(&mut device.pdma).await?;
+    src.copy(&mut device.pdma).output(&mut dst).await?;
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [1, 2, 3, 4, 11, 12, 13, 14]);
+
+    HostBufferSlice::from(&[50, 51])
+        .to_hbm(&mut device.pdma)
+        .output(src.slice_mut(1, 0..2)?)
+        .await?;
+    let pending = src
+        .slice(1, 0..2)?
+        .copy(&mut device.pdma)
+        .output(dst.slice_mut(1, 2..4)?)
+        .submit();
+    pending.await?;
+    device.synchronize().await?;
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [1, 2, 3, 4, 11, 12, 50, 51]);
+    assert_eq!(
+        cloned.to_host(&mut device.pdma).await?[..],
+        [1, 2, 3, 4, 11, 12, 13, 14]
+    );
+    Ok(())
+}
+
+/// A batched copy moves selected chips and slices, allows fan-out and disjoint aliases, and handles zero-length slices.
+#[tokio::test]
+async fn batches_copy_selected_chips_and_slices() -> Result<(), Error> {
+    let mut device = Device::<Cpu>::new(Topology { chips: 2, pes: 8 })?;
+    let src = HostBufferSlice::from(&(1..=12).collect::<Vec<u8>>())
+        .to_hbm(&mut device.pdma)
+        .await?;
+    let mut dst = HostBufferSlice::from(&[0; 12]).to_hbm(&mut device.pdma).await?;
+    let mut dst_alias = dst.alias(..)?;
+    let mut fanout = HostBufferSlice::from(&[7; 12]).to_hbm(&mut device.pdma).await?;
+    let mut fanout_alias = fanout.alias(..)?;
+
+    device
+        .pdma
+        .copy([
+            (src.slice(0, 1..3)?, dst.slice_mut(0, 0..2)?),
+            (src.slice(1, 3..5)?, dst_alias.slice_mut(1, 4..6)?),
+            (src.slice(0, 1..3)?, fanout.slice_mut(0, 2..4)?),
+            (src.slice(.., 0..0)?, fanout_alias.slice_mut(.., 3..3)?),
+        ])
+        .await?;
+    assert_eq!(
+        dst.to_host(&mut device.pdma).await?[..],
+        [2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 10, 11]
+    );
+    assert_eq!(
+        fanout.to_host(&mut device.pdma).await?[..],
+        [7, 7, 2, 3, 7, 7, 7, 7, 7, 7, 7, 7]
+    );
+    Ok(())
+}
+
+/// Mismatched lengths or chips, foreign buffers, and overlapping accesses refuse the whole copy batch without mutating memory.
+#[tokio::test]
+async fn copies_reject_mismatched_foreign_and_overlapping_pairs() -> Result<(), Error> {
+    let mut device = Device::<Cpu>::new(Topology { chips: 2, pes: 8 })?;
+    let mut other = Device::<Cpu>::new(Topology { chips: 2, pes: 8 })?;
+    let src = HostBufferSlice::from(&(1..=8).collect::<Vec<u8>>())
+        .to_hbm(&mut device.pdma)
+        .await?;
+    let mut dst = HostBufferSlice::from(&[9; 8]).to_hbm(&mut device.pdma).await?;
+    let mut dst2 = HostBufferSlice::from(&[8; 8]).to_hbm(&mut device.pdma).await?;
+    let foreign = HostBufferSlice::from(&[5; 8]).to_hbm(&mut other.pdma).await?;
+
+    let mismatch_len = device
+        .pdma
+        .copy([
+            (src.slice(0, ..2)?, dst.slice_mut(0, ..2)?),
+            (src.slice(1, ..3)?, dst2.slice_mut(1, ..2)?),
+        ])
+        .await;
+    assert!(invalid(mismatch_len));
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [9; 8]);
+
+    let mismatch_chip_count = device
+        .pdma
+        .copy([
+            (src.slice(0, ..2)?, dst.slice_mut(0, ..2)?),
+            (src.slice(.., ..2)?, dst2.slice_mut(0, ..2)?),
+        ])
+        .await;
+    assert!(invalid(mismatch_chip_count));
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [9; 8]);
+
+    let mismatch_chip_rank = device.pdma.copy([(src.slice(0, ..2)?, dst.slice_mut(1, ..2)?)]).await;
+    assert!(invalid(mismatch_chip_rank));
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [9; 8]);
+
+    let foreign_src = device
+        .pdma
+        .copy([
+            (src.slice(.., ..2)?, dst.slice_mut(.., ..2)?),
+            (foreign.slice(.., ..2)?, dst2.slice_mut(.., ..2)?),
+        ])
+        .await;
+    assert!(matches!(foreign_src, Err(Error::Device(DeviceError::ForeignBuffer))));
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [9; 8]);
+    assert!(matches!(
+        foreign.copy(&mut device.pdma).await,
+        Err(Error::Device(DeviceError::ForeignBuffer))
+    ));
+
+    let mut src_alias = src.alias(..)?;
+    let self_overlap = device
+        .pdma
+        .copy([(src.slice(0, 0..3)?, src_alias.slice_mut(0, 1..4)?)])
+        .await;
+    assert!(matches!(self_overlap, Err(Error::Device(DeviceError::Busy))));
+
+    let mut dst_alias = dst.alias(..)?;
+    let dst_overlap = device
+        .pdma
+        .copy([
+            (src.slice(0, 0..2)?, dst.slice_mut(0, 0..2)?),
+            (src.slice(0, 2..4)?, dst_alias.slice_mut(0, 1..3)?),
+        ])
+        .await;
+    assert!(matches!(dst_overlap, Err(Error::Device(DeviceError::Busy))));
+    assert_eq!(dst.to_host(&mut device.pdma).await?[..], [9; 8]);
     Ok(())
 }

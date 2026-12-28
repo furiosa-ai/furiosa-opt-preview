@@ -66,6 +66,7 @@ impl Device {
     /// Submits a copy of shared device views into exclusive device views on the same chips, which moves
     /// once the launches and transfers admitted before it that conflict with it ended. Mismatched
     /// lengths or chips fail with `Invalid`, and conflicts between the pairs with `Busy`.
+    /// Without firmware DMA the bytes pass through a bounded host buffer on the driver's channels.
     pub fn copy<'a>(&self, pairs: impl IntoIterator<Item = (BufferSlice<'a>, BufferSliceMut<'a>)>) -> Transfer {
         let pairs = (pairs.into_iter())
             .map(|(source, destination)| CopyPair {
@@ -81,7 +82,6 @@ impl Device {
                     self.driver.poison.get().cloned().map_or(Ok(()), Err),
                 )));
             }
-            self.driver.pdma()?;
             let leases = context.acquire_copy(&pieces)?;
             let retained = pairs.iter().map(CopyPair::retain).collect::<Vec<_>>();
             Ok(self.enqueue(async move {
@@ -622,6 +622,9 @@ impl TransferContext {
         if pieces.is_empty() {
             return Ok(());
         }
+        if self.driver.pdma.is_none() {
+            return self.stage_copy(&pieces, access).await;
+        }
         let mut access = access.into_iter();
         let lease = access.next().expect("planned slot");
         self.work.collect(Contention::Wait);
@@ -660,6 +663,66 @@ impl TransferContext {
                 )));
             }
         }
+        transfer.submit().await
+    }
+
+    /// Reads each of `pieces` into one host buffer and writes it back, [`STAGING`] bytes at a time.
+    /// A lease outlives the slots it covers, since a step's write follows its read's slot.
+    async fn stage_copy(&self, pieces: &[CopyPiece<'_>], access: Vec<Lease>) -> Result<()> {
+        let longest = pieces.iter().map(|piece| piece.source.len()).max().unwrap_or(0);
+        let mut staging = vec![0u8; longest.min(STAGING)];
+        let host = staging.as_mut_ptr().expose_provenance() as u64;
+        let mut access = access.into_iter();
+        let mut lease = access.next().expect("planned slot");
+        self.work.collect(Contention::Wait);
+        lease.ready().await?;
+        let yield_once = || {
+            let mut yielded = false;
+            std::future::poll_fn(move |context| {
+                if std::mem::replace(&mut yielded, true) {
+                    return std::task::Poll::Ready(());
+                }
+                context.waker().wake_by_ref();
+                std::task::Poll::Pending
+            })
+        };
+        // Borrowed host bytes hold the poller through a step, so yield before starting on the
+        // caller's submit poll and between steps so other work runs.
+        yield_once().await;
+        let mut entries = 0;
+        for piece in pieces {
+            if entries + piece.stripes > SLOT {
+                lease = access.next().expect("planned slot");
+                lease.ready().await?;
+                entries = 0;
+            }
+            entries += piece.stripes;
+            let size = piece.source.len();
+            for start in (0..size).step_by(STAGING) {
+                let len = STAGING.min(size - start);
+                for (direction, view) in [(Direction::Read, piece.source), (Direction::Write, piece.destination)] {
+                    self.stage(piece.chip, direction, host, view.addr() + start, len)
+                        .await
+                        .inspect_err(|_| lease.poison())?;
+                }
+                yield_once().await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves `len` bytes between the host address `host` and `address` in the memory of the chip
+    /// ranked `chip`, on the kernel driver's channels.
+    async fn stage(&self, chip: usize, direction: Direction, host: u64, address: usize, len: usize) -> Result<()> {
+        let chip = &self.driver.chips[chip];
+        let mut transfer = self.driver.dma.acquire().await?;
+        transfer.push(Route::Channel(Command::new(
+            chip.index,
+            direction,
+            Host::Borrowed(host),
+            chip.base + address as u64,
+            len as u64,
+        )));
         transfer.submit().await
     }
 }
@@ -814,6 +877,8 @@ const MMIO_WRITE_LIMIT: usize = 2 << 10;
 /// The smallest share of a chip piece a stripe moves: below it a stripe's own request costs more
 /// than running beside the others saves.
 const STRIPE: usize = 256 << 10;
+/// Host bytes a copy without firmware DMA stages at most, whatever its length.
+const STAGING: usize = 16 << 20;
 /// Entries one transfer holds.
 const SLOT: usize = 64;
 // A pair takes at most a stripe per channel, of a u8 channel mask, on every chip.
@@ -824,6 +889,8 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+    use crate::driver::dma::fake::Move;
+    use crate::driver::kernel::Segment;
 
     /// Dropping an observer during an earlier access does not cancel any transfer pieces.
     #[test]
@@ -1098,21 +1165,124 @@ mod tests {
         assert!(Lease::acquire([(dst.slice(..).unwrap(), Access::Write)]).is_ok());
     }
 
-    /// A device copy without firmware PDMA is refused as unsupported; empty copies still succeed.
+    /// Without firmware DMA, a copy moves every byte on each chip in bounded steps through the host.
+    /// It waits behind earlier work, keeps both views held to its end, and completes unobserved.
     #[test]
-    fn rejects_copy_without_firmware_dma() {
+    fn copies_through_host_without_firmware_dma() {
         let mut context = Context::from_waker(Waker::noop());
-        let (device, _file) = crate::test::unreserved(&[0], 8);
-        let src = device.alloc(Kind::Dram, 64).unwrap();
-        let mut dst = device.alloc(Kind::Dram, 64).unwrap();
-        assert_eq!(
-            std::pin::pin!(device.copy(std::iter::empty())).poll(&mut context),
-            Poll::Ready(Ok(()))
-        );
-        assert_eq!(
-            std::pin::pin!(device.copy([(src.slice(..).unwrap(), dst.slice_mut(..).unwrap())])).poll(&mut context),
-            Poll::Ready(Err(Error::Unsupported(crate::driver::NO_FIRMWARE_DMA.into())))
-        );
+        let len = STAGING + 13;
+        let device = unreserved(&[3, 1], 1 << 26);
+        let src = device.alloc(Kind::Dram, len).unwrap();
+        let mut dst = device.alloc(Kind::Dram, len + 2).unwrap();
+        let view = dst.alias(..).unwrap();
+        let fake = crate::driver::dma::fixture::transport(&device.driver.dma);
+        let mut memory = [3, 1].map(|chip: u8| {
+            let mut bytes = vec![0xee; 1 << 26];
+            let source = &mut bytes[src.slice(..).unwrap().addr()..][..len];
+            (source.iter_mut().enumerate()).for_each(|(at, byte)| *byte = (at * 31 + (at >> 8)) as u8 ^ chip);
+            (chip, bytes)
+        });
+
+        let earlier = Lease::acquire([(src.slice(..).unwrap(), Access::Write)]).unwrap();
+        let mut copy = Box::pin(device.copy([(src.slice(..).unwrap(), dst.slice_mut(1..=len).unwrap())]));
+        assert!(copy.as_mut().poll(&mut context).is_pending());
+        assert!(fake.pending().is_empty());
+        let mut synchronized = Box::pin(device.synchronize());
+        drop(copy);
+        drop(earlier);
+
+        let mut held = true;
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| while !device.work().complete(Contention::Wait) {});
+            while !running.is_finished() {
+                for (tag, moved) in fake.moves() {
+                    let bytes = &mut memory.iter_mut().find(|(chip, _)| *chip == moved.chip).unwrap().1;
+                    transfer(bytes, moved);
+                    held &= [&src, &view].iter().all(|buffer| {
+                        let bytes = buffer.slice(1..2).unwrap();
+                        matches!(Lease::acquire([(bytes, Access::Write)]), Err(Error::Busy))
+                    });
+                    fake.respond(tag, Ok(0));
+                }
+                std::thread::yield_now();
+            }
+        });
+        assert!(held, "both views stay held through every step");
+        assert_eq!(synchronized.as_mut().poll(&mut context), Poll::Ready(Ok(())));
+        for (_, bytes) in &memory {
+            let copied = &bytes[view.slice(..).unwrap().addr()..][..len + 2];
+            assert!(copied[1..=len] == bytes[src.slice(..).unwrap().addr()..][..len]);
+            assert_eq!((copied[0], copied[len + 1]), (0xee, 0xee));
+        }
+        assert!(Lease::acquire([(src.slice(..).unwrap(), Access::Write)]).is_ok());
+        assert!(Lease::acquire([(view.slice(..).unwrap(), Access::Write)]).is_ok());
+    }
+
+    /// A copy through the host that fails either way poisons its destination and leaves its source
+    /// readable.
+    #[test]
+    fn poisons_only_destination_on_failed_copy_through_host() {
+        for failing in [Direction::Read, Direction::Write] {
+            let mut context = Context::from_waker(Waker::noop());
+            let device = unreserved(&[0], 4096);
+            let src = device.alloc(Kind::Dram, 64).unwrap();
+            let mut dst = device.alloc(Kind::Dram, 64).unwrap();
+            let fake = crate::driver::dma::fixture::transport(&device.driver.dma);
+            let mut copy = Box::pin(device.copy([(src.slice(..).unwrap(), dst.slice_mut(..).unwrap())]));
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    loop {
+                        for (tag, moved) in fake.moves() {
+                            if moved.direction == failing {
+                                return fake.respond(tag, Err(std::io::Error::other("copy failed")));
+                            }
+                            fake.respond(tag, Ok(0));
+                        }
+                        std::thread::yield_now();
+                    }
+                });
+                loop {
+                    if let Poll::Ready(result) = copy.as_mut().poll(&mut context) {
+                        break result;
+                    }
+                    device.work().complete(Contention::Wait);
+                }
+            });
+            assert!(matches!(result, Err(Error::Device(_))));
+            drop(copy);
+            assert_eq!(
+                std::pin::pin!(src.slice(..).unwrap().ready(Access::Read)).poll(&mut context),
+                Poll::Ready(Ok(()))
+            );
+            assert_eq!(
+                std::pin::pin!(dst.slice(..).unwrap().ready(Access::Read)).poll(&mut context),
+                Poll::Ready(Err(Error::Poisoned))
+            );
+        }
+    }
+
+    /// A device over `dram` bytes a chip whose kernel driver reserves no firmware DMA channels.
+    fn unreserved(chips: &[u8], dram: usize) -> Device {
+        let mut device = crate::test::with(chips, 8, Vec::new(), dram);
+        Arc::get_mut(&mut device.driver).unwrap().pdma = None;
+        device
+    }
+
+    /// Moves a command's bytes between the host and `memory`, which stands in for its chip's DRAM.
+    fn transfer(memory: &mut [u8], moved: Move) {
+        let Segment { src, dst, len } = moved.segment;
+        let (host, device) = match moved.direction {
+            Direction::Read => (dst, src),
+            Direction::Write => (src, dst),
+        };
+        let device = &mut memory[(device - rngd::DEVICE_MEMORY.start) as usize..][..len as usize];
+        let host = std::ptr::with_exposed_provenance_mut::<u8>(host as usize);
+        // SAFETY: a published command keeps its host bytes alive and unused until it is answered.
+        let host = unsafe { std::slice::from_raw_parts_mut(host, len as usize) };
+        match moved.direction {
+            Direction::Read => host.copy_from_slice(device),
+            Direction::Write => device.copy_from_slice(host),
+        }
     }
 
     /// A device copy submits on cluster mailboxes, waits behind earlier conflicting work, and completes unobserved.

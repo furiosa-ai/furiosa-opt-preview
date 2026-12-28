@@ -56,7 +56,7 @@ impl Engine for Transport {
                 ring.submit(entries.iter().map(|(tag, entry)| (*tag, entry)))
             }
             #[cfg(test)]
-            Self::Fake(fake) => fake.submit(commands.map(|(tag, _)| tag)),
+            Self::Fake(fake) => fake.submit(commands),
         }
     }
 
@@ -88,10 +88,12 @@ impl Channels {
 
 #[cfg(test)]
 pub(crate) mod fake {
-    use std::collections::{BTreeSet, VecDeque};
+    use std::collections::{BTreeMap, VecDeque};
     use std::io;
     use std::sync::{Arc, Mutex};
 
+    use crate::driver::dma::{Command, Direction};
+    use crate::driver::kernel::Segment;
     use crate::{Error, Result};
 
     #[derive(Clone, Default)]
@@ -99,20 +101,34 @@ pub(crate) mod fake {
 
     #[derive(Default)]
     struct State {
-        pending: BTreeSet<u64>,
+        pending: BTreeMap<u64, Move>,
         answers: VecDeque<(u64, io::Result<i32>)>,
         failure: Option<Error>,
     }
 
+    /// What a published command moves, and on which chip.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Move {
+        pub(crate) chip: u8,
+        pub(crate) direction: Direction,
+        pub(crate) segment: Segment,
+    }
+
     impl Fake {
-        pub(super) fn submit(&mut self, tags: impl Iterator<Item = u64>) -> Result<usize> {
+        pub(super) fn submit<'a>(&mut self, commands: impl Iterator<Item = (u64, &'a Command)>) -> Result<usize> {
             let mut state = self.0.lock().unwrap();
             if let Some(error) = state.failure.take() {
                 return Err(error);
             }
             let mut count = 0;
-            for tag in tags {
-                assert!(state.pending.insert(tag), "a DMA command is published once");
+            for (tag, command) in commands {
+                let moved = Move {
+                    chip: command.chip(),
+                    direction: command.direction(),
+                    segment: command.segment(),
+                };
+                let published = state.pending.insert(tag, moved);
+                assert!(published.is_none(), "a DMA command is published once");
                 count += 1;
             }
             Ok(count)
@@ -123,12 +139,20 @@ pub(crate) mod fake {
         }
 
         pub(crate) fn pending(&self) -> Vec<u64> {
-            self.0.lock().unwrap().pending.iter().copied().collect()
+            self.0.lock().unwrap().pending.keys().copied().collect()
+        }
+
+        /// The published commands awaiting an answer, by tag.
+        pub(crate) fn moves(&self) -> BTreeMap<u64, Move> {
+            self.0.lock().unwrap().pending.clone()
         }
 
         pub(crate) fn respond(&self, tag: u64, result: io::Result<i32>) {
             let mut state = self.0.lock().unwrap();
-            assert!(state.pending.remove(&tag), "only a published DMA command can answer");
+            assert!(
+                state.pending.remove(&tag).is_some(),
+                "only a published DMA command can answer"
+            );
             state.answers.push_back((tag, result));
         }
 

@@ -88,6 +88,11 @@ impl Command {
         self.direction
     }
 
+    #[cfg(test)]
+    pub(crate) fn segment(&self) -> Segment {
+        self.segments[0]
+    }
+
     pub(crate) fn borrowed(&self) -> bool {
         matches!(self.host, Memory::Borrowed)
     }

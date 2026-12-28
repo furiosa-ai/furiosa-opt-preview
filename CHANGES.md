@@ -22,7 +22,8 @@ How entries are written:
 - `HbmBuffer::copy`, `HbmBufferSlice::copy` and `device.pdma.copy(pairs)` copy device memory to
   device memory on the same chips without passing through the host. The first two return a fresh
   buffer, or write an existing one with `.output(to)`; the last runs a batch of slice pairs in one
-  copy. Overlapping pairs are refused with `Busy`.
+  copy. Overlapping pairs are refused with `Busy`. On a kernel driver that reserves no PDMA channels
+  (`NPU_PDMA_CAPS_RESERVE`), the bytes pass through a bounded host buffer instead.
 
 ### Changed
 

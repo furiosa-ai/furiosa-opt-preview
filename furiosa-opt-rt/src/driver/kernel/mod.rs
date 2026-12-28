@@ -120,6 +120,7 @@ nix::ioctl_none!(reserve, b'N', 5);
 nix::ioctl_none!(get_caps, b'N', 0x00);
 
 /// One contiguous piece of a scatter list, in the driver's layout.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct Segment {
     pub(crate) src: u64,

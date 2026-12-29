@@ -2809,18 +2809,18 @@ limitations under the License.
 ---
 
 Apache License 2.0
-  - cargo-furiosa-opt 0.9.0+g3b48f06f
-  - furiosa-mapping 0.9.0+g3b48f06f
-  - furiosa-mapping-macro 0.9.0+g3b48f06f
-  - furiosa-mapping-types 0.9.0+g3b48f06f
-  - furiosa-opt-abi 0.9.0+g3b48f06f
-  - furiosa-opt-common-ir 0.9.0+g3b48f06f
-  - furiosa-opt-lower 0.9.0+g3b48f06f
-  - furiosa-opt-lower-types 0.9.0+g3b48f06f
-  - furiosa-opt-macro 0.9.0+g3b48f06f
-  - furiosa-opt-rt 0.9.0+g3b48f06f
-  - furiosa-opt-ipc 0.9.0+g3b48f06f
-  - furiosa-opt-std 0.9.0+g3b48f06f
+  - cargo-furiosa-opt 0.9.0+g2f0ca2b0
+  - furiosa-mapping 0.9.0+g2f0ca2b0
+  - furiosa-mapping-macro 0.9.0+g2f0ca2b0
+  - furiosa-mapping-types 0.9.0+g2f0ca2b0
+  - furiosa-opt-abi 0.9.0+g2f0ca2b0
+  - furiosa-opt-common-ir 0.9.0+g2f0ca2b0
+  - furiosa-opt-lower 0.9.0+g2f0ca2b0
+  - furiosa-opt-lower-types 0.9.0+g2f0ca2b0
+  - furiosa-opt-macro 0.9.0+g2f0ca2b0
+  - furiosa-opt-rt 0.9.0+g2f0ca2b0
+  - furiosa-opt-ipc 0.9.0+g2f0ca2b0
+  - furiosa-opt-std 0.9.0+g2f0ca2b0
   - abi_stable 0.11.3
   - abi_stable_derive 0.11.3
   - abi_stable_shared 0.11.0

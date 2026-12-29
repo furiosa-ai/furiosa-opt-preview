@@ -19,6 +19,29 @@ How entries are written:
 
 ### Added
 
+- `Device::tu::<T>()` is the Tensor Unit `T`, for a pass generic over `const T: Tu`. The function
+  bounds `Device: AsMut<TuContext<T>>`. `Tu` is `Copy`.
+- `M::CONST` is a mapping as a value that a `const` block can ask: a `ConstMapping` of `Factor`s that
+  splits (`try_split_tail`, `try_prefix`), compares (`eq`, `contains_map`, `disjoint`, `shares_axis`)
+  and lists its `factors`. Use it to choose a layout or refuse one at compile time, where
+  `M::to_value` answers at run time. Cells that are no product of digits, such as `m![A # 8]` with an
+  `A` of 3, are `Factor::Opaque`, which equals and contains nothing. `Ident::as_str` is `const`.
+- `relabel` on DM and HBM tensors, their views and VRF tensors is the safe `reshape`: it compiles
+  where the two mappings prove that every element keeps its place and value. A transpose, a read of
+  padding, or a mapping with padding that no digit divides, such as `m![A # 8]` with an `A` of 3,
+  still needs `reshape` and a reason.
+- The Vector Engine's stages have methods named for what they compute, on a stream
+  (`x.narrow().mul(&gain).exp().widen()`) and on a pair (`x.mul(a, b).zip_add()`). They are the
+  `vector_*` stages, and both spellings mix in one pass.
+- `reduce`, `reduce_slices` and `reduce_span` take a `ReduceOp` and reduce `i32` and `f32` alike, for
+  a pass generic over `D: VeScalar`. A sum of `i32` saturates.
+- `CommitScalar` lets a pass end in a scalar that its caller chooses, of those that the lanes hold or
+  the Cast Engine rounds them to, except `i4`: `trim_as`, `pack_as` and `turn_as` cast where the
+  scalar is narrower than the lanes, and `DmTensor::round_to` rounds a tensor. `D::Word` counts its
+  values in eight bytes. `commit_to` ends the pass where the caller says: `()` for a new tensor, a
+  view, or a view and the `Leading` rows of it to write.
+- `MaterializableScalar::ZERO` is the zero of a tensor's scalar as a constant, for a `memset` in a
+  function generic over it.
 - `Memory::alignment()` is the bytes per chip each allocation takes a whole multiple of. Round a
   buffer's size up to it to count what the buffer takes from `usage().available`.
 - A remainder counts as a factor: with `type Local = m![A % (A / 2)]`, `m![A / ({ Local })]` names
@@ -394,6 +417,9 @@ How entries are written:
 
 ### Fixed
 
+- On the host, a tile of a view keeps its place through a `reshape` that renames its axes, and so
+  does a view that `pad` or `unpad` gave another extent. A tile under the new names read and wrote
+  the first row of the old tile, and a renamed `unpad` read one row for all.
 - On the host, `chip_shuffle`, `chip_slice`, `hbm_chip_shuffle`, `asymmetric_chip_slice`, their
   cluster forms and `chip_tile` / `cluster_tile` give each chip or cluster of an `m![N]` factor its
   own copy, as the device does. Every position read and wrote the first copy, so the others stayed

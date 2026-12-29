@@ -1,5 +1,18 @@
 //! VeScalar trait for Vector Engine scalar types.
 
+use furiosa_mapping::*;
+
+use crate::context::Tu;
+use crate::engine::vector::op::{
+    InterSliceReduceOpF32, InterSliceReduceOpI32, IntraSliceReduceOpF32, IntraSliceReduceOpI32,
+};
+use crate::engine::vector::stage::markers::VeOrder::{InterFirst, IntraFirst};
+use crate::engine::vector::stage::markers::Way::{Way4, Way8};
+use crate::engine::vector::stage::markers::{self as stage, CanTransitionTo, VeOrder};
+use crate::engine::vector::stash_slot::StashState;
+use crate::engine::vector::tensor::{
+    ReduceOp, VectorInitTensor, VectorInterSliceReduceTensor, VectorIntraSliceReduceTensor, VectorTensor,
+};
 use crate::scalar::MaterializableScalar;
 
 /// Marker trait for scalar types supported by Vector Engine.
@@ -29,6 +42,77 @@ pub trait VeScalar: MaterializableScalar + sealed::Sealed {
     fn reinterpret<D2: VeScalar>(self) -> D2 {
         D2::from_raw_bits(self.to_raw_bits())
     }
+
+    // The engine's reductions of the scalar, which `VectorTensor::reduce` and its siblings reach from
+    // a generic one.
+    #[doc(hidden)]
+    fn reduce_within<
+        'l,
+        const BY: ReduceOp,
+        const T: Tu,
+        S: stage::Stage + CanTransitionTo<stage::IntraSliceReduce>,
+        Chip: M,
+        Cluster: M,
+        Slice: M,
+        Time: M,
+        Packet: M,
+        Stash: StashState,
+        const VE_ORDER: VeOrder,
+        Axis: AxisName,
+        OutTime: M,
+        OutPacket: M,
+    >(
+        stream: VectorTensor<
+            'l,
+            T,
+            S,
+            Self,
+            Chip,
+            Cluster,
+            Slice,
+            Time,
+            Packet,
+            Stash,
+            VE_ORDER,
+            stage::Standalone,
+            { Way4 },
+        >,
+    ) -> VectorIntraSliceReduceTensor<'l, T, Self, Chip, Cluster, Slice, OutTime, OutPacket, Stash, VE_ORDER>;
+
+    #[doc(hidden)]
+    fn reduce_across<
+        'l,
+        const BY: ReduceOp,
+        const T: Tu,
+        S: stage::IntraSliceStage + CanTransitionTo<stage::InterSliceReduce>,
+        Chip: M,
+        Cluster: M,
+        Slice: M,
+        OutSlice: M,
+        Time: M,
+        OutTime: M,
+        Packet: M,
+        Stash: StashState,
+        FS: stage::Commitable,
+    >(
+        stream: VectorTensor<'l, T, S, Self, Chip, Cluster, Slice, Time, Packet, Stash, { IntraFirst }, FS, { Way8 }>,
+    ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { IntraFirst }>;
+
+    #[doc(hidden)]
+    fn reduce_first<
+        'l,
+        const BY: ReduceOp,
+        const T: Tu,
+        Chip: M,
+        Cluster: M,
+        Slice: M,
+        OutSlice: M,
+        Time: M,
+        OutTime: M,
+        Packet: M,
+    >(
+        stream: VectorInitTensor<'l, T, Self, Chip, Cluster, Slice, Time, Packet>,
+    ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { InterFirst }>;
 }
 
 mod sealed {
@@ -37,6 +121,121 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for i32 {}
     impl Sealed for f32 {}
+}
+
+/// The reductions of a scalar by its own operators, `$sum` the one that adds.
+macro_rules! reductions {
+    ($within:ident, $across:ident, $sum:ident) => {
+        fn reduce_within<
+            'l,
+            const BY: ReduceOp,
+            const T: Tu,
+            S: stage::Stage + CanTransitionTo<stage::IntraSliceReduce>,
+            Chip: M,
+            Cluster: M,
+            Slice: M,
+            Time: M,
+            Packet: M,
+            Stash: StashState,
+            const VE_ORDER: VeOrder,
+            Axis: AxisName,
+            OutTime: M,
+            OutPacket: M,
+        >(
+            stream: VectorTensor<
+                'l,
+                T,
+                S,
+                Self,
+                Chip,
+                Cluster,
+                Slice,
+                Time,
+                Packet,
+                Stash,
+                VE_ORDER,
+                stage::Standalone,
+                { Way4 },
+            >,
+        ) -> VectorIntraSliceReduceTensor<'l, T, Self, Chip, Cluster, Slice, OutTime, OutPacket, Stash, VE_ORDER> {
+            stream.vector_intra_slice_reduce::<Axis, OutTime, OutPacket>(
+                const {
+                    match BY {
+                        ReduceOp::Max => $within::Max,
+                        ReduceOp::Min => $within::Min,
+                        ReduceOp::Sum => $within::$sum,
+                    }
+                },
+            )
+        }
+
+        fn reduce_across<
+            'l,
+            const BY: ReduceOp,
+            const T: Tu,
+            S: stage::IntraSliceStage + CanTransitionTo<stage::InterSliceReduce>,
+            Chip: M,
+            Cluster: M,
+            Slice: M,
+            OutSlice: M,
+            Time: M,
+            OutTime: M,
+            Packet: M,
+            Stash: StashState,
+            FS: stage::Commitable,
+        >(
+            stream: VectorTensor<
+                'l,
+                T,
+                S,
+                Self,
+                Chip,
+                Cluster,
+                Slice,
+                Time,
+                Packet,
+                Stash,
+                { IntraFirst },
+                FS,
+                { Way8 },
+            >,
+        ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { IntraFirst }> {
+            stream.vector_inter_slice_reduce::<OutSlice, OutTime>(
+                const {
+                    match BY {
+                        ReduceOp::Max => $across::Max,
+                        ReduceOp::Min => $across::Min,
+                        ReduceOp::Sum => $across::$sum,
+                    }
+                },
+            )
+        }
+
+        fn reduce_first<
+            'l,
+            const BY: ReduceOp,
+            const T: Tu,
+            Chip: M,
+            Cluster: M,
+            Slice: M,
+            OutSlice: M,
+            Time: M,
+            OutTime: M,
+            Packet: M,
+        >(
+            stream: VectorInitTensor<'l, T, Self, Chip, Cluster, Slice, Time, Packet>,
+        ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { InterFirst }> {
+            stream.vector_inter_slice_reduce::<OutSlice, OutTime>(
+                const {
+                    match BY {
+                        ReduceOp::Max => $across::Max,
+                        ReduceOp::Min => $across::Min,
+                        ReduceOp::Sum => $across::$sum,
+                    }
+                },
+            )
+        }
+    };
 }
 
 impl VeScalar for i32 {
@@ -55,6 +254,8 @@ impl VeScalar for i32 {
     fn lt_magnitude(self, other: Self) -> bool {
         self.unsigned_abs() < other.unsigned_abs()
     }
+
+    reductions!(IntraSliceReduceOpI32, InterSliceReduceOpI32, AddSat);
 }
 
 impl VeScalar for f32 {
@@ -73,6 +274,8 @@ impl VeScalar for f32 {
     fn lt_magnitude(self, other: Self) -> bool {
         self.abs() < other.abs()
     }
+
+    reductions!(IntraSliceReduceOpF32, InterSliceReduceOpF32, Add);
 }
 
 #[cfg(test)]

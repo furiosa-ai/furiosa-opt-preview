@@ -4,6 +4,8 @@
 //! [`DmTensor`] (or an existing mutable view). `verify_commit` synthesizes the
 //! write sequencer with `SMapping::sequence` (Write), the dual of the fetch read.
 
+use std::marker::PhantomData;
+
 use furiosa_mapping::*;
 use furiosa_opt_macro::primitive;
 
@@ -13,6 +15,7 @@ use crate::backend::{Backend, Cpu, Npu};
 use crate::constraints;
 use crate::context::*;
 use crate::engine::CanApplyCommit;
+use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 use crate::tensor::Tensor;
 use crate::tensor::memory::{DmTensor, DmTensorViewMut, HbmTensor};
@@ -167,6 +170,115 @@ impl<'l, const T: Tu, P: CanApplyCommit, D: Scalar, Chip: M, Cluster: M, Slice: 
     }
 }
 // ANCHOR_END: commit_impl
+
+/// The first positions of `Row`, a number known at run time.
+#[derive(Debug)]
+pub struct Leading<Row: M> {
+    count: usize,
+    row: PhantomData<fn() -> Row>,
+}
+
+impl<Row: M> Leading<Row> {
+    /// The first `count` positions, all of them where there are fewer.
+    pub const fn new(count: usize) -> Self {
+        Self {
+            count,
+            row: PhantomData,
+        }
+    }
+}
+
+impl<Row: M> Clone for Leading<Row> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Row: M> Copy for Leading<Row> {}
+
+/// The place in data memory where a pass ends, laid out as `Element` in each slice, for a caller
+/// generic over it: `()` for a tensor of its own, a view to write, or a view and the [`Leading`] rows
+/// of it to write, past which it keeps its values.
+///
+/// The register file is no such place: [`to_vrf`](TuTensor::to_vrf) takes the stream before the
+/// commit adapter, on a path of its own.
+pub trait CommitTarget<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend = CurrentBackend>
+{
+    /// What the pass returns.
+    type Output;
+
+    /// See [`TuTensor::commit_to`].
+    fn commit<const T: Tu, P: CanApplyCommit, Time: M, Packet: M>(
+        self,
+        stream: TuTensor<'_, T, P, D, Chip, Cluster, Slice, Time, Packet, B>,
+    ) -> Self::Output;
+}
+
+impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
+    CommitTarget<D, Chip, Cluster, Slice, Element, B> for ()
+{
+    type Output = DmTensor<D, Chip, Cluster, Slice, Element, B>;
+
+    fn commit<const T: Tu, P: CanApplyCommit, Time: M, Packet: M>(
+        self,
+        stream: TuTensor<'_, T, P, D, Chip, Cluster, Slice, Time, Packet, B>,
+    ) -> Self::Output {
+        stream.commit()
+    }
+}
+
+impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, DstSlice: M, Element: M, B: Backend>
+    CommitTarget<D, Chip, Cluster, Slice, Element, B> for DmTensorViewMut<'_, D, Chip, Cluster, DstSlice, Element, B>
+{
+    type Output = ();
+
+    fn commit<const T: Tu, P: CanApplyCommit, Time: M, Packet: M>(
+        self,
+        stream: TuTensor<'_, T, P, D, Chip, Cluster, Slice, Time, Packet, B>,
+    ) {
+        stream.commit_view(self);
+    }
+}
+
+impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, DstSlice: M, Element: M, Row: M, B: Backend>
+    CommitTarget<D, Chip, Cluster, Slice, Element, B>
+    for (
+        DmTensorViewMut<'_, D, Chip, Cluster, DstSlice, Element, B>,
+        Leading<Row>,
+    )
+{
+    type Output = ();
+
+    fn commit<const T: Tu, P: CanApplyCommit, Time: M, Packet: M>(
+        self,
+        stream: TuTensor<'_, T, P, D, Chip, Cluster, Slice, Time, Packet, B>,
+    ) {
+        let (view, rows) = self;
+        stream.commit_prefix::<Row, _, _>(view, rows.count);
+    }
+}
+
+impl<
+    'l,
+    const T: Tu,
+    P: CanApplyCommit,
+    D: MaterializableScalar,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    Time: M,
+    Packet: M,
+    B: Backend,
+> TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, B>
+{
+    /// Commits to `target`; see [`CommitTarget`].
+    pub fn commit_to<Element: M, Target>(self, target: Target) -> Target::Output
+    where
+        Target: CommitTarget<D, Chip, Cluster, Slice, Element, B>,
+    {
+        target.commit(self)
+    }
+}
 
 fn verify_commit_prefix_cluster<
     P: CanApplyCommit,

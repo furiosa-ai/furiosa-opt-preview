@@ -13,7 +13,7 @@ use crate::backend::{Backend, Runtime};
 use crate::runtime::{HbmBufferSlice, HbmBufferSliceMut, HostBuffer};
 
 /// Tensor units.
-#[derive(Debug, PartialEq, Eq, ConstParamTy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ConstParamTy)]
 pub enum Tu {
     /// Main context.
     Main,
@@ -94,10 +94,10 @@ impl<const T: Tu> TuContext<{ T }> {
 
     /// Begin a tensor unit operation in this context.
     #[primitive(TuContext::begin)]
-    pub fn begin<'l, D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M>(
+    pub fn begin<'l, D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>(
         &'l mut self,
-        tensor: DmTensorView<'l, D, Chip, Cluster, Slice, Element>,
-    ) -> BeginTensor<'l, { T }, D, Chip, Cluster, Slice, Identity, Element> {
+        tensor: DmTensorView<'l, D, Chip, Cluster, Slice, Element, B>,
+    ) -> BeginTensor<'l, { T }, D, Chip, Cluster, Slice, Identity, Element, B> {
         // The mappings differ only by `Identity`; `transmute` is a safe rewrap after the storage
         // mapping erasure.
         BeginTensor::new(self, tensor.inner.read().transmute())

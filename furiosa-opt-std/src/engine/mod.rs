@@ -122,11 +122,16 @@
 //! Two edges above carry a fact the graph cannot: `to_vrf` stores what the position it leaves from
 //! holds, so off a `vector_final` the register takes the pass output, and it takes `device.sub` as an
 //! argument when the stream runs in the main context, whose write goes through that context.
+//!
+//! A caller generic over the scalar that it commits takes `trim_as`, `pack_as` or `turn_as` where the
+//! graph has `cast`, `transpose` and `commit_trim` (see [`CommitScalar`]), and one generic over the
+//! place takes `commit_to` where it has `commit` and `commit_view` (see [`CommitTarget`]).
 
 pub mod cast;
 pub mod collect;
 pub mod commit;
 pub mod commit_adapter;
+pub mod commit_scalar;
 pub mod contraction;
 pub mod fetch;
 pub mod fetch_adapter;
@@ -138,10 +143,12 @@ pub mod vector;
 // types into scope.
 pub use cast::*;
 pub use collect::*;
+pub use commit::{CommitTarget, Leading};
 pub use commit_adapter::{
     CommitCastTensor, CommitTrimTensor, CommitValidCountPackTensor, PositionCommitCast, PositionCommitTrim,
     PositionCommitValidCountPack,
 };
+pub use commit_scalar::CommitScalar;
 pub use contraction::*;
 pub use fetch::*;
 pub use fetch_adapter::*;

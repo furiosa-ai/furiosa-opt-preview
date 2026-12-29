@@ -554,6 +554,13 @@ impl<D: Scalar, Chip: M, Element: M, B: Backend> HbmTensor<D, Chip, Element, B> 
         constraints::assert_hbm_reshape_dimension_preserved::<Chip, Chip2, Element, Element2>();
         HbmTensor::from_buffer(self.buffer)
     }
+
+    /// Reads the tensor under other names; see [`DmTensor::relabel`].
+    pub fn relabel<Chip2: M, Element2: M>(self) -> HbmTensor<D, Chip2, Element2, B> {
+        constraints::assert_relabels::<Chip, Chip2, Identity, Identity, Identity, Identity, Element, Element2, false>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
+    }
 }
 
 // ANCHOR_END: dma_impl
@@ -913,13 +920,16 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorView<'l, D,
     pub unsafe fn reshape<Chip2: M, Element2: M>(self) -> HbmTensorView<'l, D, Chip2, Element2, B, Chips> {
         constraints::assert_hbm_reshape_dimension_preserved::<Chip, Chip2, Element, Element2>();
         HbmTensorView {
-            inner: View {
-                inner: self.inner.inner,
-                window: self.inner.window.reshape::<m![{ Chip2 }, { Element2 }]>(),
-                marker: PhantomData,
-            },
+            inner: self.inner.reshape_window::<Chip2, Element2, _>(),
             chips: PhantomData,
         }
+    }
+
+    /// Reads the view under other names; see [`DmTensor::relabel`].
+    pub fn relabel<Chip2: M, Element2: M>(self) -> HbmTensorView<'l, D, Chip2, Element2, B, Chips> {
+        constraints::assert_relabels::<Chip, Chip2, Identity, Identity, Identity, Identity, Element, Element2, false>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
     }
 
     /// Views the same cells inside the wider buffer they sit in, restating `Element` with one
@@ -1165,13 +1175,17 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorViewMut<'l,
     pub unsafe fn reshape<Chip2: M, Element2: M>(self) -> HbmTensorViewMut<'l, D, Chip2, Element2, B, Chips> {
         constraints::assert_hbm_reshape_dimension_preserved::<Chip, Chip2, Element, Element2>();
         HbmTensorViewMut {
-            inner: View {
-                inner: self.inner.inner,
-                window: self.inner.window.reshape::<m![{ Chip2 }, { Element2 }]>(),
-                marker: PhantomData,
-            },
+            inner: self.inner.reshape_window::<Chip2, Element2, _>(),
             chips: PhantomData,
         }
+    }
+
+    /// Writes the view under other names; see [`DmTensor::relabel`]. Copies keep no name here, since a
+    /// write to one leaves the others behind.
+    pub fn relabel<Chip2: M, Element2: M>(self) -> HbmTensorViewMut<'l, D, Chip2, Element2, B, Chips> {
+        constraints::assert_relabels::<Chip, Chip2, Identity, Identity, Identity, Identity, Element, Element2, true>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
     }
 }
 
@@ -1481,6 +1495,36 @@ impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DmTensor<
         let mut reshaped = DmTensor::from_parts(reshaped);
         reshaped.owner = self.owner;
         reshaped
+    }
+
+    /// Reads the tensor under other names, moving nothing: [`reshape`](Self::reshape) where the
+    /// mappings prove it, at compile time.
+    ///
+    /// A digit takes a new name in its place, and so do the copies that chips, clusters or slices
+    /// hold. An axis that both mappings name keeps its place, and padding stays padding. What this
+    /// refuses is a transpose, or needs [`reshape`](Self::reshape) and a reason.
+    ///
+    /// ```
+    /// # #![feature(adt_const_params)]
+    /// use furiosa_opt_std::prelude::*;
+    /// axes![Row = 8, Head = 2, Width = 32, Lane = 64];
+    /// let rows = DmTensor::<bf16, m![1], m![1], m![64], m![Row, Width]>::new();
+    /// let _: DmTensor<bf16, m![1], m![1], m![Lane], m![Row, Head, Width % 16]> = rows.relabel();
+    /// ```
+    ///
+    /// ```compile_fail,E0080
+    /// # #![feature(adt_const_params)]
+    /// use furiosa_opt_std::prelude::*;
+    /// axes![Row = 8, Width = 32];
+    /// let rows = DmTensor::<bf16, m![1], m![1], m![64], m![Row, Width]>::new();
+    /// let _: DmTensor<bf16, m![1], m![1], m![64], m![Width, Row]> = rows.relabel();
+    /// ```
+    pub fn relabel<Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
+        self,
+    ) -> DmTensor<D, Chip2, Cluster2, Slice2, Element2, B> {
+        constraints::assert_relabels::<Chip, Chip2, Cluster, Cluster2, Slice, Slice2, Element, Element2, false>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
     }
 }
 
@@ -1859,11 +1903,19 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             Element2,
         >();
         DmTensorView {
-            inner: unsafe {
-                self.inner
-                    .reshape::<m![{ Chip2 }, { Cluster2 }, { Slice2 }, { Element2 }]>()
-            },
+            inner: self
+                .inner
+                .reshape_window::<m![{ Chip2 }, { Cluster2 }, { Slice2 }], Element2, _>(),
         }
+    }
+
+    /// Reads the view under other names; see [`DmTensor::relabel`].
+    pub fn relabel<Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
+        self,
+    ) -> DmTensorView<'l, D, Chip2, Cluster2, Slice2, Element2, B> {
+        constraints::assert_relabels::<Chip, Chip2, Cluster, Cluster2, Slice, Slice2, Element, Element2, false>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
     }
 
     /// Reads the view's bytes as `D2`, each slice's laid out as `Element2`: one landing of bytes is
@@ -2062,11 +2114,20 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             Element2,
         >();
         DmTensorViewMut {
-            inner: unsafe {
-                self.inner
-                    .reshape::<m![{ Chip2 }, { Cluster2 }, { Slice2 }, { Element2 }]>()
-            },
+            inner: self
+                .inner
+                .reshape_window::<m![{ Chip2 }, { Cluster2 }, { Slice2 }], Element2, _>(),
         }
+    }
+
+    /// Writes the view under other names; see [`DmTensor::relabel`]. Copies keep no name here, since a
+    /// write to one leaves the others behind.
+    pub fn relabel<Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
+        self,
+    ) -> DmTensorViewMut<'l, D, Chip2, Cluster2, Slice2, Element2, B> {
+        constraints::assert_relabels::<Chip, Chip2, Cluster, Cluster2, Slice, Slice2, Element, Element2, true>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
     }
 
     /// Fills this view's region with the typed value-domain `value` (`bf16::from_f32(1.0)`, not a
@@ -2261,6 +2322,15 @@ impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Back
         VrfTensor::new(reshaped)
     }
 
+    /// Reads the operand under other names; see [`DmTensor::relabel`].
+    pub fn relabel<Chip2: M, Cluster2: M, Slice2: M, Element2: M>(
+        self,
+    ) -> VrfTensor<D, Chip2, Cluster2, Slice2, Element2, B> {
+        constraints::assert_relabels::<Chip, Chip2, Cluster, Cluster2, Slice, Slice2, Element, Element2, false>();
+        // SAFETY: every element keeps its place and value under the new names.
+        unsafe { self.reshape() }
+    }
+
     /// Creates a mutable view into the tensor.
     pub fn view_mut<'l>(&'l mut self) -> TensorViewMut<'l, D, Self::Mapping, B> {
         self.inner.view_mut()
@@ -2351,6 +2421,121 @@ mod tests {
                 dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([20, 30]).view(), false);
             });
         assert_eq!(tensor.load().into_vec(), [0, 1, 20, 30, 4, 5, 6, 7]);
+    }
+
+    /// A relabel keeps every cell in its place: of a tensor, of a tile, and of what is written.
+    #[test]
+    fn relabels_cells_in_place() {
+        axes![X = 8, A = 4, B = 2, Lane = 64];
+        let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
+        let mut tensor = HbmTensor::<i32, m![1], m![X], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
+        tensor
+            .view_mut()
+            .relabel::<m![1], m![A, B]>()
+            .tile::<m![A], 1, m![A = 1 #{!} 4, B]>(1)
+            .write(&device.tdma, |mut dst| {
+                dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([20, 30]).view(), false);
+            });
+        let tile = tensor.view().tile::<m![X / 2], 1, m![X / 2 = 1 # 4, X % 2]>(1);
+        let tile = tile.relabel::<m![1], m![A = 1 # 4, B]>().into_vec();
+        assert_eq!(&tile[..2], &[20, 30]);
+        let tensor = tensor.relabel::<m![1], m![A, B]>();
+        assert_eq!(tensor.load().into_vec(), [0, 1, 20, 30, 4, 5, 6, 7]);
+
+        // The copies that the slices hold take the name of an axis.
+        let copies = DmTensor::<i32, m![1], m![1], m![64], m![X], Cpu>::from_parts(Tensor::from_vec(0..512));
+        let kept = copies.view().relabel::<m![1], m![1], m![Lane], m![A, B]>();
+        assert_eq!(kept.inner.read().into_vec(), copies.inner.clone().into_vec());
+    }
+
+    /// A tile keeps its place when its axes take other names, and tiles again under those, to read and
+    /// to write.
+    #[test]
+    fn tiles_a_relabeled_tile() {
+        axes![A = 4, B = 4, C = 2, Lane = 64];
+        let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
+        let mut tensor = HbmTensor::<i32, m![1], m![A, B], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..16));
+        let tile = tensor.view().tile::<m![A], 2, m![A = 2 # 4, B]>(2);
+        let row = tile
+            .relabel::<m![1], m![C # 4, B]>()
+            .tile::<m![C], 1, m![C = 1 # 4, B]>(1);
+        assert_eq!(row.into_vec()[..4], [12, 13, 14, 15]);
+        let tile = tensor.view_mut().tile::<m![A], 2, m![A = 2 #{!} 4, B]>(2);
+        tile.relabel::<m![1], m![C #{!} 4, B]>()
+            .tile::<m![C], 1, m![C = 1 #{!} 4, B]>(1)
+            .write(&device.tdma, |mut dst| {
+                dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([-1, -2, -3, -4]).view(), false);
+            });
+        let want: Vec<_> = (0..12).chain([-1, -2, -3, -4]).collect();
+        assert_eq!(tensor.load().into_vec(), want);
+
+        let mut tensor = DmTensor::<i32, m![1], m![1], m![Lane], m![A, B], Cpu>::from_parts(Tensor::from_vec(0..1024));
+        let tile = tensor.view().tile::<m![A], 2, m![A = 2 # 4, B]>(2);
+        let row = tile
+            .relabel::<m![1], m![1], m![Lane], m![C # 4, B]>()
+            .tile::<m![C], 1, m![C = 1 # 4, B]>(1);
+        let row: Tensor<i32, m![Lane, B], Cpu> = row.inner.read().transpose(false);
+        let last: Vec<_> = (0..1024).filter(|at| at % 16 >= 12).collect();
+        assert_eq!(row.into_vec(), last);
+        let tile = tensor.view_mut().tile::<m![A], 2, m![A = 2 #{!} 4, B]>(2);
+        let mut row = tile
+            .relabel::<m![1], m![1], m![Lane], m![C #{!} 4, B]>()
+            .tile::<m![C], 1, m![C = 1 #{!} 4, B]>(1);
+        let zeros = Tensor::<i32, m![Lane, B], Cpu>::zeroed();
+        row.inner.transpose(zeros.view(), false);
+        let want: Vec<_> = (0..1024).map(|at| if at % 16 >= 12 { 0 } else { at }).collect();
+        assert_eq!(tensor.inner.into_vec(), want);
+    }
+
+    /// A view with its padding dropped or added reads the same cells of every slice under other
+    /// names, one of them an axis that the owner has elsewhere.
+    #[test]
+    fn relabels_a_view_of_another_extent() {
+        axes![A = 8, B = 2, C = 4, Lane = 64];
+        let tensor = DmTensor::<i32, m![1], m![1], m![Lane], m![A, B], Cpu>::from_parts(Tensor::from_vec(0..1024));
+        let live = tensor
+            .view()
+            .tile::<m![A], 4, m![A = 4 # 8, B]>(4)
+            .unpad::<m![A = 4, B]>();
+        let half = |slice| (slice * 16 + 8)..(slice + 1) * 16;
+        let want: Vec<_> = (0..64).flat_map(half).collect();
+        let renamed = live.clone().relabel::<m![1], m![1], m![Lane], m![C, B]>();
+        assert_eq!(renamed.inner.clone().read().into_vec(), want);
+        let row = renamed.tile::<m![C], 1, m![C = 1 # 4, B]>(3);
+        let row: Tensor<i32, m![Lane, B], Cpu> = row.inner.read().transpose(false);
+        assert_eq!(
+            row.into_vec(),
+            (0..64)
+                .flat_map(|slice| [slice * 16 + 14, slice * 16 + 15])
+                .collect::<Vec<_>>()
+        );
+
+        let pair = tensor.view().tile::<m![A], 1, m![A = 1 # 8, B]>(3).unpad::<m![1, B]>();
+        let pair = pair.relabel::<m![1], m![1], m![Lane], m![A = 2]>();
+        let want: Vec<_> = (0..64).flat_map(|slice| [slice * 16 + 6, slice * 16 + 7]).collect();
+        assert_eq!(pair.inner.read().into_vec(), want);
+
+        let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
+        let tensor = HbmTensor::<i32, m![1], m![C, B], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
+        let row = tensor
+            .view()
+            .pad::<m![C # 8, B]>()
+            .relabel::<m![1], m![A = 4 # 8, B]>()
+            .tile::<m![A = 4], 1, m![A = 1 # 8, B]>(3);
+        assert_eq!(row.into_vec()[..2], [6, 7]);
+    }
+
+    /// The copies of slices take a name although each slice begins with copies of its own.
+    #[test]
+    fn names_the_copies_of_slices_beside_others() {
+        axes![X = 4, Lane = 64];
+        let copies = DmTensor::<i32, m![1], m![1], m![64], m![2, X], Cpu>::from_parts(Tensor::from_vec(0..512));
+        let named = copies.view().relabel::<m![1], m![1], m![Lane], m![2, X]>();
+        assert_eq!(named.inner.read().into_vec(), copies.inner.clone().into_vec());
+
+        let copies = VrfTensor::<i32, m![1], m![1], m![64], m![2, X], Cpu>::new(copies.inner);
+        let named = copies.clone().relabel::<m![1], m![1], m![Lane], m![2, X]>();
+        assert_eq!(named.inner.into_vec(), copies.inner.into_vec());
     }
 
     /// An alias covers the selected cells after repeated whole-view reshapes.

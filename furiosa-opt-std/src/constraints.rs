@@ -188,6 +188,36 @@ pub(crate) fn assert_hbm_reshape_dimension_preserved<Chip: M, Chip2: M, Element:
     assert_element_preserved::<Element, Element2>();
 }
 
+/// Asserts that a DM tensor reads alike under other names, as [`ConstMapping::relabels`] has it: the
+/// copies of slices, clusters and chips take names too, unless `WRITES`, where a write to one of
+/// them would leave the others behind.
+pub(crate) fn assert_relabels<
+    Chip: M,
+    Chip2: M,
+    Cluster: M,
+    Cluster2: M,
+    Slice: M,
+    Slice2: M,
+    Element: M,
+    Element2: M,
+    const WRITES: bool,
+>() {
+    const {
+        let from = Chip::CONST
+            .concat(Cluster::CONST)
+            .concat(Slice::CONST)
+            .concat(Element::CONST);
+        let to = Chip2::CONST
+            .concat(Cluster2::CONST)
+            .concat(Slice2::CONST)
+            .concat(Element2::CONST);
+        assert!(
+            from.relabels(to, if WRITES { usize::MAX } else { Element::SIZE }),
+            "a relabel renames digits in place: it moves, repeats and pads nothing"
+        );
+    };
+}
+
 /// Asserts the size-level half of the lift rule: the lifted axes leave `Time`, so `Time` shrinks by a
 /// power-of-two product that divides the dimension's size. Which broadcast is filled, and by what, is a
 /// mapping value, so `config_fetch_lift` checks that at run time.

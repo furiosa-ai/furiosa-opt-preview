@@ -1,5 +1,7 @@
+use std::cmp::Ordering;
 use std::marker::PhantomData;
 
+use abi_stable::std_types::RBox;
 use furiosa_mapping::*;
 use furiosa_opt_lower::{PadInput, TileInput, TileMappingInput, config_pad, config_tile, tile_mapping};
 
@@ -58,8 +60,8 @@ pub(crate) struct Window<E: M> {
     // Elements before the window besides `offset`: the copies an `m![N]` factor makes share one
     // coordinate, so only a position tells them apart.
     skip: usize,
-    // The base tensor's live-axis mapping, set at construction and left untouched by `retile` (which
-    // only narrows `E`). A tile records its axis in `offset` as a live `Symbol` but represents it in
+    // The base tensor's live-axis mapping, set at construction, renamed by `reshape` and left untouched
+    // by `retile` (which only narrows `E`). A tile records its axis in `offset` as a live `Symbol` but represents it in
     // `E` as padding; `base_map` keeps the axis live so a partial-view relayout can resolve the
     // offset's physical wire base against the real layout (see [`Backend::transpose`]).
     base_map: Mapping,
@@ -131,13 +133,27 @@ impl<E: M> Window<E> {
         }
     }
 
-    /// A whole view adopts the new axes; a partial view retains its owner's coordinates.
-    pub(crate) fn reshape<E2: M>(self) -> Window<E2> {
-        let base_map = reshaped_base::<E, E2>(self.base_map, &self.offset, self.skip);
+    /// The same cells under the names of `E2`, the mapping `m![Outer, Element]`, by which later tiles
+    /// find them: what the old names placed before the window becomes elements to skip.
+    ///
+    /// [`redeclare`](Self::redeclare) may leave `Element` another extent than the owner has there, at
+    /// its outermost.
+    pub(crate) fn reshape<Outer: M, Element: M, E2: M>(self) -> Window<E2> {
+        let inner = RBox::new(Element::to_value());
+        let extent = self.base_len() / Outer::SIZE;
+        let element = match extent.cmp(&Element::SIZE) {
+            Ordering::Equal => Element::to_value(),
+            Ordering::Greater => Mapping::Padding {
+                inner,
+                padding: extent,
+                kind: PaddingKind::Top,
+            },
+            Ordering::Less => Mapping::Resize { inner, resize: extent },
+        };
         Window {
-            offset: self.offset,
-            skip: self.skip,
-            base_map,
+            offset: Index::new(),
+            skip: self.window_base(),
+            base_map: Outer::to_value().pair(element),
             _marker: PhantomData,
         }
     }
@@ -214,6 +230,15 @@ impl<'l, D: Scalar, E: M, B: Backend, S> View<'l, D, E, B, S> {
         }
     }
 
+    /// [`Window::reshape`] of the view.
+    pub(crate) fn reshape_window<Outer: M, Element: M, E2: M>(self) -> View<'l, D, E2, B, S> {
+        View {
+            inner: self.inner,
+            window: self.window.reshape::<Outer, Element, _>(),
+            marker: PhantomData,
+        }
+    }
+
     /// Tiles `I` of the factor `Whole`, which sits right inside `Outer`, the outermost factors of `E`.
     /// A tile of all of `Whole` starts by position, so each copy of an `m![N]` factor is its own.
     pub(crate) fn retile_factor<Outer: M, Whole: M, I: M, E2: M>(
@@ -255,16 +280,6 @@ impl<'l, D: Scalar, E: M, B: Backend> From<TensorViewMut<'l, D, E, B>> for Tenso
             window: view.window,
             marker: PhantomData,
         }
-    }
-}
-
-/// An origin view spanning the owner's extent adopts the new axes, including a tiled prefix.
-/// A displaced or shortened view retains the owner's coordinates for its existing offset.
-fn reshaped_base<E: M, E2: M>(base_map: Mapping, offset: &Index, skip: usize) -> Mapping {
-    if skip == 0 && offset.0.iter().all(|(_, value)| *value == 0) && base_map.size() == E::SIZE {
-        E2::to_value()
-    } else {
-        base_map
     }
 }
 
@@ -338,8 +353,7 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorViewMut<'l, D, E, B> {
 
     /// Reshapes the view to a different mapping `E2` over the same borrow, consuming `self`. A reshape
     /// is a MOVE: a rewrap of the same mapping-agnostic storage borrow (no data copied, no second
-    /// handle). An origin view spanning the owner's extent adopts the new axes for subsequent tiles.
-    /// Other views retain their existing offset and the owner's coordinate system.
+    /// handle). The view keeps its place in the owner, and later tiles name the new axes.
     /// Sound on every backend, whose storage is mapping-agnostic (bare buffer / codegen relabel).
     ///
     /// # Safety
@@ -347,8 +361,6 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorViewMut<'l, D, E, B> {
     /// `E::SIZE == E2::SIZE` is asserted below; the genuine precondition is that `E` and `E2` lay the
     /// elements out in the SAME physical (wire) order, so the relabel moves no data. Axis regrouping
     /// (merge/split) preserves wire order and is valid; a permutation is not (use [`Self::transpose`]).
-    /// When the view is displaced or shortened, preserve the live axes needed to resolve its offset
-    /// and later tiles against the owner's mapping.
     ///
     /// Kept a *runtime* `assert_eq!`, not a `const` block: every
     /// `{Dm,Hbm}TensorView(Mut)::reshape` delegates its `Element`-inclusive combined mapping here (see
@@ -356,11 +368,7 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorViewMut<'l, D, E, B> {
     /// whether the call is ever reached at runtime).
     pub unsafe fn reshape<E2: M>(self) -> TensorViewMut<'l, D, E2, B> {
         assert_eq!(E::SIZE, E2::SIZE);
-        TensorViewMut {
-            inner: self.inner,
-            window: self.window.reshape(),
-            marker: PhantomData,
-        }
+        self.reshape_window::<Identity, E2, _>()
     }
 
     /// Reads the mutable view without consuming it.
@@ -445,8 +453,7 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorView<'l, D, E, B> {
 
     /// Reshapes the view to a different mapping `E2` over the same borrow, consuming `self`. A reshape
     /// is a MOVE: a rewrap of the same mapping-agnostic storage borrow (no data copied, no second
-    /// handle). An origin view spanning the owner's extent adopts the new axes for subsequent tiles.
-    /// Other views retain their existing offset and the owner's coordinate system.
+    /// handle). The view keeps its place in the owner, and later tiles name the new axes.
     /// Sound on every backend, whose storage is mapping-agnostic (bare buffer / codegen relabel).
     ///
     /// # Safety
@@ -454,8 +461,6 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorView<'l, D, E, B> {
     /// `E::SIZE == E2::SIZE` is asserted below; the genuine precondition is that `E` and `E2` lay the
     /// elements out in the SAME physical (wire) order, so the relabel moves no data. Axis regrouping
     /// (merge/split) preserves wire order and is valid; a permutation is not (use `transpose`).
-    /// When the view is displaced or shortened, preserve the live axes needed to resolve its offset
-    /// and later tiles against the owner's mapping.
     ///
     /// Kept a *runtime* `assert_eq!`, not a `const` block: every
     /// `{Dm,Hbm}TensorView(Mut)::reshape` delegates its `Element`-inclusive combined mapping here (see
@@ -463,11 +468,7 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorView<'l, D, E, B> {
     /// whether the call is ever reached at runtime).
     pub unsafe fn reshape<E2: M>(self) -> TensorView<'l, D, E2, B> {
         assert_eq!(E::SIZE, E2::SIZE);
-        TensorView {
-            inner: self.inner,
-            window: self.window.reshape(),
-            marker: PhantomData,
-        }
+        self.reshape_window::<Identity, E2, _>()
     }
 
     /// Reads the whole view's bytes as `D2` cells laid out as `E2`, consuming `self`: a rewrap of the

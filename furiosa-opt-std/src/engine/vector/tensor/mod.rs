@@ -47,6 +47,8 @@
 //! Once set, `VeOrder` is preserved through all subsequent operations.
 //! It prevents re-entering the same VE block as an initial entry path.
 
+mod operators;
+mod reduce;
 mod scale;
 mod vector_tensor;
 mod vector_tensor_pair;
@@ -54,6 +56,7 @@ mod verify;
 
 use furiosa_mapping::*;
 use furiosa_opt_macro::primitive;
+pub use reduce::ReduceOp;
 pub use scale::ScaleOperand;
 use std::marker::PhantomData;
 pub use vector_tensor::*;

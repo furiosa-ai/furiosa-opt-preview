@@ -137,7 +137,11 @@ pub trait ScalarBytes: Scalar {
 /// fn materialize<D: MaterializableScalar>() {}
 /// materialize::<i9>();
 /// ```
-pub trait MaterializableScalar: Scalar {}
+pub trait MaterializableScalar: Scalar {
+    /// The value zero as a constant. A device function takes that of every scalar but `u8`, `f8e5m2` and
+    /// `f4e2m1`, whose constants the compiler refuses.
+    const ZERO: Self;
+}
 
 /// A value that can be loaded from HBM and used as a device runtime scalar.
 /// `Storage` fixes its physical HBM representation independently of Rust's source type.
@@ -251,22 +255,24 @@ macro_rules! impl_scalar_repr {
 }
 
 macro_rules! impl_materializable_scalar {
-    ($($t:ty);* $(;)?) => {
+    ($($t:ty = $zero:expr);* $(;)?) => {
         impl_scalar_repr!($($t);*);
-        $(impl MaterializableScalar for $t {})*
+        $(impl MaterializableScalar for $t {
+            const ZERO: Self = $zero;
+        })*
     };
 }
 
 // The byte-aligned scalars.
 impl_materializable_scalar! {
-    i8;
-    u8;
-    i16;
-    i32;
-    f8e4m3;
-    f8e5m2;
-    bf16;
-    f32;
+    i8 = 0;
+    u8 = 0;
+    i16 = 0;
+    i32 = 0;
+    f8e4m3 = f8e4m3(crate::float::F8E4_ZERO);
+    f8e5m2 = f8e5m2(crate::float::F8E5_ZERO);
+    bf16 = bf16::from_bits(0);
+    f32 = 0.0;
 }
 
 // These runtime-only types have a byte representation but are not tensor-unit element types.
@@ -1008,7 +1014,9 @@ impl From<i9> for i32 {
 
 // `i4` is hand-written (not driven by `impl_scalar!`), so it needs the marker here;
 // the macro grants it to the byte-aligned dtypes, and the i5/i9 stagings intentionally lack it.
-impl MaterializableScalar for i4 {}
+impl MaterializableScalar for i4 {
+    const ZERO: Self = i4(0);
+}
 
 /// 4-bit float in `e2m1` encoding (NVFP4 / MXFP4 element type).
 ///
@@ -1183,7 +1191,9 @@ impl Scalar for f4e2m1 {
 // `f4e2m1` is hand-written (not driven by `impl_scalar!`), so it needs the marker here too, same as
 // `i4` above -- a real, host-materializable device dtype (its `load`/`store`/`to_buf` pack exactly
 // its declared `BITS`, consistently, unlike `i5`/`i9`).
-impl MaterializableScalar for f4e2m1 {}
+impl MaterializableScalar for f4e2m1 {
+    const ZERO: Self = Self::from_bits(0);
+}
 
 /// Reads element `i`'s nibble from a two-codes-per-byte packed image: the low nibble of byte `i / 2`
 /// for an even `i`, the high nibble for an odd one. The shared sub-byte load primitive for [`i4`] and

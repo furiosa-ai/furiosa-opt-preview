@@ -6,6 +6,9 @@
 #![warn(missing_debug_implementations)]
 #![forbid(unused_must_use)]
 
+mod const_mapping;
+pub use const_mapping::{ConstMapping, Factor};
+
 mod sorted_map;
 pub use sorted_map::RSortedMap;
 
@@ -57,7 +60,7 @@ impl Ident {
     }
 
     /// Returns the string representation.
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         self.0
     }
 

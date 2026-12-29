@@ -158,6 +158,18 @@ impl<B: Backend> Device<B> {
         }
     }
 
+    /// Tensor Unit `T`, for an operation generic over `const T: Tu`: it bounds
+    /// `Device: AsMut<TuContext<T>>`, which holds for both units.
+    ///
+    /// It borrows the whole device. A pass on one unit that also takes the other, as `to_vrf` from the
+    /// main one does, borrows the fields: `device.main.begin(..)` beside `&mut device.sub`.
+    pub fn tu<const T: Tu>(&mut self) -> &mut TuContext<T>
+    where
+        Self: AsMut<TuContext<T>>,
+    {
+        self.as_mut()
+    }
+
     /// Labels operations emitted inside `f` with `name` in vISA metadata.
     pub fn scope<R>(&mut self, _name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         f(self)
@@ -176,6 +188,20 @@ impl<B: Backend> AsMut<DmaContext<{ Dma::Tensor }, B>> for Device<B> {
 impl<B: Backend> AsMut<DmaContext<{ Dma::Pcie }, B>> for Device<B> {
     fn as_mut(&mut self) -> &mut DmaContext<{ Dma::Pcie }, B> {
         &mut self.pdma
+    }
+}
+
+/// The main Tensor Unit, as [`Device::tu`] names it.
+impl<B: Backend> AsMut<TuContext<{ Tu::Main }>> for Device<B> {
+    fn as_mut(&mut self) -> &mut TuContext<{ Tu::Main }> {
+        &mut self.main
+    }
+}
+
+/// The sub Tensor Unit, as [`Device::tu`] names it.
+impl<B: Backend> AsMut<TuContext<{ Tu::Sub }>> for Device<B> {
+    fn as_mut(&mut self) -> &mut TuContext<{ Tu::Sub }> {
+        &mut self.sub
     }
 }
 
@@ -255,6 +281,35 @@ mod tests {
         let _: Device = Device::new(topology).unwrap();
         let context: Device = Device::new(topology).unwrap();
         let _: &DmaContext<{ Dma::Pcie }> = &context.pdma;
+    }
+
+    /// A pass generic over its Tensor Unit runs on either.
+    #[test]
+    #[cfg(not(backend = "npu"))]
+    fn runs_a_pass_on_either_unit() {
+        axes![Lane = 64, Row = 8];
+        type Rows = DmTensor<i32, m![1], m![1], m![Lane], m![Row]>;
+
+        fn copy<const T: Tu>(device: &mut Device, rows: &Rows) -> (Tu, Vec<i32>)
+        where
+            Device: AsMut<TuContext<T>>,
+        {
+            let copy: Rows = (device.tu::<T>().begin(rows.view()))
+                .fetch::<m![1], m![Row]>()
+                .collect::<m![1], m![Row]>()
+                .commit_trim::<m![Row]>()
+                .commit();
+            (T, copy.inner.into_vec())
+        }
+
+        let mut device: Device = Device::new(Topology { chips: 1, pes: 1 }).unwrap();
+        let rows = Rows::from_parts(Tensor::from_vec(0..512));
+        for (unit, copied) in [
+            copy::<{ Tu::Main }>(&mut device, &rows),
+            copy::<{ Tu::Sub }>(&mut device, &rows),
+        ] {
+            assert_eq!(copied, (0..512).collect::<Vec<_>>(), "{unit:?}");
+        }
     }
 
     #[test]

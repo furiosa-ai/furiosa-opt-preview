@@ -68,15 +68,26 @@ pub trait Work {
     fn submit(self) -> Submitted<Self::Future>;
 }
 
+/// Work that can write its result into caller-provided `Target` storage.
+pub trait IntoOutput<Target>: Work {
+    /// The work that writes into the target.
+    type Write: Work<Output = ()>;
+    /// Redirects this work to write into `target`.
+    fn output(self, target: Target) -> Self::Write;
+}
+
 impl<W: Work> Prepared<W> {
-    /// Wraps `work` as unstarted [`Prepared`] work.
+    /// Prepares `work` without starting it.
     pub fn new(work: W) -> Self {
         Self(work)
     }
 
-    /// Unwraps the inner work without starting it.
-    pub fn into_work(self) -> W {
-        self.0
+    /// Writes the result into `target` instead of new storage.
+    pub fn output<Target>(self, target: Target) -> Prepared<W::Write>
+    where
+        W: IntoOutput<Target>,
+    {
+        Prepared(self.0.output(target))
     }
 
     /// Starts the work now. A transfer of host memory that is not pinned completes before this
@@ -258,11 +269,12 @@ impl<O> Submitted<tracing::instrument::Instrumented<Launched<O>>> {
     }
 }
 
-impl<F: DeviceFn<Args>, Args: DeviceSend> Prepared<Launch<F, Args>> {
-    /// Writes the function's returns into `output` instead of new storage.
-    pub fn output(self, output: &mut F::Output) -> Prepared<Launch<F, Args, &mut F::Output>> {
-        let Launch { function, args, .. } = self.0;
-        Prepared(Launch { function, args, output })
+impl<'a, F: DeviceFn<Args>, Args: DeviceSend> IntoOutput<&'a mut F::Output> for Launch<F, Args> {
+    type Write = Launch<F, Args, &'a mut F::Output>;
+
+    fn output(self, output: &'a mut F::Output) -> Self::Write {
+        let Self { function, args, .. } = self;
+        Launch { function, args, output }
     }
 }
 
@@ -325,9 +337,6 @@ mod tests {
     /// Custom `Work` values construct `Prepared` and `Submitted` and run via submit and await.
     #[test]
     fn custom_work_prepares_submits_and_awaits() {
-        let prepared = Prepared::new(Immediate(7));
-        assert_eq!(prepared.into_work().0, 7);
-
         let submitted = Prepared::new(Immediate(11)).submit();
         assert_eq!(futures_executor::block_on(submitted).unwrap(), 11);
 

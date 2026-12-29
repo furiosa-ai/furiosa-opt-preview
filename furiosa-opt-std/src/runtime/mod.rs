@@ -12,7 +12,9 @@ pub(crate) use buffer::Region;
 pub use buffer::{
     Chips, HbmBuffer, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Memory,
 };
-pub use launch::{Kernel, Launch, Launched, Loadable, Prepared, Prepend, Returned, Returns, Submitted, Work, launch};
+pub use launch::{
+    IntoOutput, Kernel, Launch, Launched, Loadable, Prepared, Prepend, Returned, Returns, Submitted, Work, launch,
+};
 
 use std::fmt::{self, Debug};
 

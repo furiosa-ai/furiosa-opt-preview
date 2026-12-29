@@ -2,7 +2,10 @@
 #![feature(register_tool)]
 #![register_tool(furiosa_opt)]
 
+use std::future::{Ready, ready};
+
 use furiosa_opt_std::prelude::*;
+use furiosa_opt_std::runtime::{IntoOutput, Prepared, Submitted, Work};
 
 axes![A = 8];
 
@@ -220,4 +223,50 @@ fn launches_under_a_blocking_executor() -> Result<(), Error> {
         assert_eq!(block.to_host::<m![A]>(&mut device.pdma).await?.into_vec(), [9; 8]);
         Ok(())
     })
+}
+
+/// Work of another crate that yields its value.
+struct Give<T>(T);
+
+impl<T> Work for Give<T> {
+    type Output = T;
+    type Future = Ready<Result<T, Error>>;
+
+    fn submit(self) -> Submitted<Self::Future> {
+        Submitted::new(ready(Ok(self.0)))
+    }
+}
+
+/// [`Give`] into existing storage.
+struct GiveInto<'a, T>(T, &'a mut T);
+
+impl<T> Work for GiveInto<'_, T> {
+    type Output = ();
+    type Future = Ready<Result<(), Error>>;
+
+    fn submit(self) -> Submitted<Self::Future> {
+        *self.1 = self.0;
+        Submitted::new(ready(Ok(())))
+    }
+}
+
+impl<'a, T> IntoOutput<&'a mut T> for Give<T> {
+    type Write = GiveInto<'a, T>;
+
+    fn output(self, target: &'a mut T) -> Self::Write {
+        GiveInto(self.0, target)
+    }
+}
+
+/// Work defined outside the crate writes into caller storage through `Prepared::output`, and only
+/// once it starts.
+#[tokio::test]
+async fn external_work_writes_into_its_target() -> Result<(), Error> {
+    let mut target = 0;
+    drop(Prepared::new(Give(7)).output(&mut target));
+    assert_eq!(target, 0);
+    Prepared::new(Give(7)).output(&mut target).await?;
+    assert_eq!(target, 7);
+    assert_eq!(Prepared::new(Give(8)).await?, 8);
+    Ok(())
 }

@@ -19,6 +19,9 @@ How entries are written:
 
 ### Added
 
+- `runtime::IntoOutput<Target>` lets work defined outside `furiosa-opt-std` support
+  `Prepared::output(target)`. `Prepared::output` takes its target by value, so a `&mut` variable
+  used again afterwards is passed as `&mut *target`. This replaces `Prepared::into_work`.
 - `HbmBuffer::copy`, `HbmBufferSlice::copy` and `device.pdma.copy(pairs)` copy device memory to
   device memory on the same chips without passing through the host. The first two return a fresh
   buffer, or write an existing one with `.output(to)`; the last runs a batch of slice pairs in one

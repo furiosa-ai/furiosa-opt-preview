@@ -4,8 +4,8 @@
 use std::future::Future;
 
 use super::{
-    HbmBuffer, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Kind, Prepared,
-    Region, Submitted, Work,
+    HbmBuffer, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, IntoOutput, Kind,
+    Prepared, Region, Submitted, Work,
 };
 use crate::Error;
 use crate::backend::Backend;
@@ -202,11 +202,15 @@ impl<B: Backend> Work for ToHbm<'_, B> {
     }
 }
 
-impl<'t, B: Backend> Prepared<ToHbm<'t, B>> {
-    /// Copies into `to`, a buffer or a [`HbmBuffer::slice_mut`] of one, instead of a fresh buffer.
-    pub fn output(self, to: impl Into<HbmBufferSliceMut<'t, B>>) -> Prepared<Write<'t, B>> {
-        let ToHbm { from, dma } = self.into_work();
-        dma.to_hbm([(from, to.into())])
+/// Copies into a buffer or a [`HbmBuffer::slice_mut`] of one.
+impl<'t, B: Backend, T: Into<HbmBufferSliceMut<'t, B>>> IntoOutput<T> for ToHbm<'t, B> {
+    type Write = Write<'t, B>;
+
+    fn output(self, to: T) -> Self::Write {
+        Write {
+            device: self.dma.device(),
+            pairs: vec![(self.from, to.into())],
+        }
     }
 }
 
@@ -232,11 +236,15 @@ impl<B: Backend> Work for ToHost<'_, B> {
     }
 }
 
-impl<'t, B: Backend> Prepared<ToHost<'t, B>> {
-    /// Copies into `to`, host bytes or a [`HostBuffer`], instead of a fresh [`HostBuffer`].
-    pub fn output(self, to: impl Into<HostBufferSliceMut<'t>>) -> Prepared<Read<'t, B>> {
-        let ToHost { from, dma } = self.into_work();
-        dma.to_host([(from, to.into())])
+/// Copies into host bytes or a [`HostBuffer`].
+impl<'t, B: Backend, T: Into<HostBufferSliceMut<'t>>> IntoOutput<T> for ToHost<'t, B> {
+    type Write = Read<'t, B>;
+
+    fn output(self, to: T) -> Self::Write {
+        Read {
+            device: self.dma.device(),
+            pairs: vec![(self.from, to.into())],
+        }
     }
 }
 
@@ -270,10 +278,14 @@ impl<B: Backend> Work for CopyToHbm<'_, B> {
     }
 }
 
-impl<'t, B: Backend> Prepared<CopyToHbm<'t, B>> {
-    /// Copies into `to`, a buffer or a [`HbmBuffer::slice_mut`] of one, instead of a fresh buffer.
-    pub fn output(self, to: impl Into<HbmBufferSliceMut<'t, B>>) -> Prepared<Copy<'t, B>> {
-        let CopyToHbm { from, dma } = self.into_work();
-        dma.copy([(from, to.into())])
+/// Copies into a buffer or a [`HbmBuffer::slice_mut`] of one.
+impl<'t, B: Backend, T: Into<HbmBufferSliceMut<'t, B>>> IntoOutput<T> for CopyToHbm<'t, B> {
+    type Write = Copy<'t, B>;
+
+    fn output(self, to: T) -> Self::Write {
+        Copy {
+            device: self.dma.device(),
+            pairs: vec![(self.from, to.into())],
+        }
     }
 }

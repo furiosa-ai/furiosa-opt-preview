@@ -28,8 +28,8 @@ use crate::backend::{Allocation, Backend, Cpu, Npu};
 use crate::constraints;
 use crate::context::*;
 use crate::runtime::{
-    CurrentBackend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, Prepared,
-    Region, Returned, Submitted, Work,
+    CurrentBackend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut, IntoOutput,
+    Prepared, Region, Returned, Submitted, Work,
 };
 use crate::scalar::*;
 use crate::tensor::view::Tiled;
@@ -2600,21 +2600,19 @@ impl<D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backend> Work
     }
 }
 
-impl<'t, D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backend>
-    Prepared<ToHbm<'t, D, Element, Chip, Element2, B>>
+impl<'t, 'h, D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backend>
+    IntoOutput<&'h mut HbmTensor<D, Chip, Element2, B>> for ToHbm<'t, D, Element, Chip, Element2, B>
 {
-    /// Writes into `hbm`'s existing device allocation instead of a fresh one.
-    pub fn output<'h>(
-        self,
-        hbm: &'h mut HbmTensor<D, Chip, Element2, B>,
-    ) -> Prepared<ToHbm<'t, D, Element, Chip, Element2, B, &'h mut HbmTensor<D, Chip, Element2, B>>> {
-        let ToHbm { host, dma, _marker, .. } = self.into_work();
-        Prepared::new(ToHbm {
+    type Write = ToHbm<'t, D, Element, Chip, Element2, B, &'h mut HbmTensor<D, Chip, Element2, B>>;
+
+    fn output(self, hbm: &'h mut HbmTensor<D, Chip, Element2, B>) -> Self::Write {
+        let Self { host, dma, _marker, .. } = self;
+        ToHbm {
             host,
             dma,
             to: hbm,
             _marker,
-        })
+        }
     }
 }
 
@@ -2681,22 +2679,32 @@ impl<'h, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend> 
     }
 }
 
-impl<'t, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend>
-    Prepared<ToHost<'t, D, Chip, Element, Element2, B>>
+/// Reads into host bytes a [`HostTensorViewMut`] types; the submitted read borrows them alone, not
+/// the DMA context.
+impl<'t, 'h, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend>
+    IntoOutput<HostTensorViewMut<'h, D, Element2, B>> for ToHost<'t, D, Chip, Element, Element2, B>
 {
-    /// Reads into `host`, a host tensor's own memory or host bytes a [`HostTensorViewMut`] types,
-    /// instead of fresh memory; the submitted read borrows `host` alone, not the DMA context.
-    pub fn output<'h>(
-        self,
-        host: impl Into<HostTensorViewMut<'h, D, Element2, B>>,
-    ) -> Prepared<ToHost<'t, D, Chip, Element, Element2, B, HostTensorViewMut<'h, D, Element2, B>>> {
-        let ToHost { hbm, dma, _marker, .. } = self.into_work();
-        Prepared::new(ToHost {
+    type Write = ToHost<'t, D, Chip, Element, Element2, B, HostTensorViewMut<'h, D, Element2, B>>;
+
+    fn output(self, host: HostTensorViewMut<'h, D, Element2, B>) -> Self::Write {
+        let Self { hbm, dma, _marker, .. } = self;
+        ToHost {
             hbm,
             dma,
-            to: host.into(),
+            to: host,
             _marker,
-        })
+        }
+    }
+}
+
+/// Reads into a host tensor's own memory.
+impl<'t, 'h, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend>
+    IntoOutput<&'h mut HostTensor<D, Element2, B>> for ToHost<'t, D, Chip, Element, Element2, B>
+{
+    type Write = ToHost<'t, D, Chip, Element, Element2, B, HostTensorViewMut<'h, D, Element2, B>>;
+
+    fn output(self, host: &'h mut HostTensor<D, Element2, B>) -> Self::Write {
+        self.output(HostTensorViewMut::from(host))
     }
 }
 

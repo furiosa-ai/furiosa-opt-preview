@@ -7,7 +7,8 @@ use crate::Error;
 use crate::backend::{Backend, Cpu};
 use crate::context::{Dma, DmaContext};
 use crate::runtime::{
-    CurrentBackend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, Prepared, Returned, Submitted, Work,
+    CurrentBackend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice, IntoOutput, Prepared, Returned,
+    Submitted, Work,
 };
 use crate::scalar::{RuntimeScalar, Scalar};
 
@@ -126,10 +127,11 @@ impl<D: RuntimeScalar, B: Backend> Work for FromHost<'_, D, B, &mut HbmScalar<D,
     }
 }
 
-impl<'t, D: RuntimeScalar, B: Backend> Prepared<FromHost<'t, D, B>> {
-    /// Copies into `scalar`'s existing HBM allocation instead of a fresh one.
-    pub fn output<'h>(self, scalar: &'h mut HbmScalar<D, B>) -> Prepared<FromHost<'t, D, B, &'h mut HbmScalar<D, B>>> {
-        let FromHost { value, dma, .. } = self.into_work();
-        Prepared::new(FromHost { value, dma, to: scalar })
+impl<'t, 'h, D: RuntimeScalar, B: Backend> IntoOutput<&'h mut HbmScalar<D, B>> for FromHost<'t, D, B> {
+    type Write = FromHost<'t, D, B, &'h mut HbmScalar<D, B>>;
+
+    fn output(self, scalar: &'h mut HbmScalar<D, B>) -> Self::Write {
+        let Self { value, dma, .. } = self;
+        FromHost { value, dma, to: scalar }
     }
 }

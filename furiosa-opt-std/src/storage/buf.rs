@@ -5,7 +5,7 @@ use furiosa_mapping::*;
 use rayon::prelude::*;
 
 use crate::backend::indirect::{IndexUnit, IndexValueError};
-use crate::backend::op_prep::{Reads, broadcast_axes, broadcast_padding, transpose_reads};
+use crate::backend::op_prep::{Reads, broadcast_axes, transpose_reads};
 use crate::cast::{Cast, ContractionAccumulator, ContractionCast};
 use crate::scalar::*;
 use crate::storage::par_iters::MappingPositions;
@@ -272,31 +272,21 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
     }
 
     /// Writes a transposed/broadcast view of `src` into `self` (the destination) via a sequencer
-    /// walk over the physical buffer. `src_map` / `dst_map` are the two storages' base (live-axis)
-    /// mappings, used only to resolve a partial-view offset's wire base (see [`window_base`]). Backs
+    /// walk over the physical buffer. `src_base` / `dst_base` are the elements where the two views start
+    /// in their storages; `src_map` is the source storage's base (live-axis) mapping. Backs
     /// [`crate::backend::Backend::transpose`].
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn transpose<Src: M, Dst: M>(
         &mut self,
         src: &BufStorage<D, B>,
-        src_offset: &Index,
-        dst_offset: &Index,
+        src_base: usize,
+        dst_base: usize,
         src_map: &Mapping,
-        dst_map: &Mapping,
         allow_broadcast: bool,
-        preserve_copies: bool,
     ) where
         B: Sync,
     {
-        let mut src_view = Src::to_value();
-        let mut dst_view = Dst::to_value();
-        let _ = transpose_reads(&src_view, &dst_view, allow_broadcast);
-        // Whole-buffer broadcasts retain copies; padding introduced by a tile stays a hole.
-        if preserve_copies && src_view == *src_map && dst_view == *dst_map {
-            src_view = broadcast_padding(src_view);
-            dst_view = broadcast_padding(dst_view);
-        }
-        let (src_view, dst_view) = (&src_view, &dst_view);
+        let (src_view, dst_view) = (&Src::to_value(), &Dst::to_value());
+        let reads = transpose_reads(src_view, dst_view, allow_broadcast);
         // Relayout: sequence the `Src` buffer (memory) against the `Dst` layout (stream)
         // under `Carve`. Each dst buffer position reads one Src element; a broadcast axis (in dst, not Src)
         // gets `memory_stride` 0, so one Src element feeds the whole broadcast run. `Carve` (not `Read`)
@@ -310,14 +300,8 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
                     .remove(0),
             )
         } else {
-            transpose_reads(src_view, dst_view, true)
+            reads
         };
-        // The src window's physical base and the dst window's base. Both default to 0 for an empty
-        // (whole-tensor) offset. The base resolves the offset against the *base* (live-axis) map, where
-        // a tiled offset axis the view carries as padding is still a live `Symbol` (the view shares the
-        // base's wire layout, so the wire position carries over).
-        let src_base = window_base(src_map, src_offset);
-        let dst_base = window_base(dst_map, dst_offset);
         // Walk the dst window, zipping three position-aligned streams of the dst layout: the dst elements
         // (each position writes its own, `dst_base + pos`), the src offset to read (`reads`, splits via
         // seek), and the dst liveness (`iter_positions()` yields `None` for a padding / write-hole cell), so
@@ -1612,15 +1596,7 @@ mod tests {
         let src_data: Vec<i32> = (0..512 * 256).collect();
         let src = BufStorage::<_, Vec<u8>>::from_vec(src_data.clone());
         let mut dst = BufStorage::<_, Vec<u8>>::from_vec(vec![0i32; 512 * 256]);
-        dst.transpose::<m![R, C], m![C, R]>(
-            &src,
-            &Index::new(),
-            &Index::new(),
-            &<m![R, C]>::to_value(),
-            &<m![C, R]>::to_value(),
-            false,
-            false,
-        );
+        dst.transpose::<m![R, C], m![C, R]>(&src, 0, 0, &<m![R, C]>::to_value(), false);
         // Serial oracle: out[c*R + r] = src[r*C + c].
         let mut expected = vec![0i32; 512 * 256];
         for r in 0..512 {

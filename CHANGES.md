@@ -19,6 +19,8 @@ How entries are written:
 
 ### Added
 
+- A remainder counts as a factor: with `type Local = m![A % (A / 2)]`, `m![A / ({ Local })]` names
+  the quotient that completes `A`, where dividing by a remainder failed to compile.
 - `runtime::IntoOutput<Target>` lets work defined outside `furiosa-opt-std` support
   `Prepared::output(target)`. `Prepared::output` takes its target by value, so a `&mut` variable
   used again afterwards is passed as `&mut *target`. This replaces `Prepared::into_work`.
@@ -30,6 +32,10 @@ How entries are written:
 
 ### Changed
 
+- On the host, the padding of `m![1 # N]` holds no copy of the live cells, as on a device: a tensor
+  placed on `Chip = m![1 # 2]` reaches chip 0 only. Why: a program that read a padded chip passed
+  its host tests and read garbage on the NPU. Migrate: write `m![N]` where every chip, cluster or
+  slice reads its own copy.
 - `AxisName` and `M` no longer require `Debug` and `Clone`, so a hand-written axis name implements
   neither. Mappings and tensors are `Debug` (and `Clone` where they were) over any mapping; generic
   code that prints or clones a value of an `M` or `AxisName` parameter itself names that bound.
@@ -386,6 +392,10 @@ How entries are written:
 
 ### Fixed
 
+- On the host, `chip_shuffle`, `chip_slice`, `hbm_chip_shuffle`, `asymmetric_chip_slice`, their
+  cluster forms and `chip_tile` / `cluster_tile` give each chip or cluster of an `m![N]` factor its
+  own copy, as the device does. Every position read and wrote the first copy, so the others stayed
+  zero.
 - `vector_log` configures the sub context's registers for its own write, as a VRF store from the main
   context does, and waits for a sub-context command still using them. It ran on the registers that
   the last sub-context command left, also one of an earlier launch, so a log after a vector pass on

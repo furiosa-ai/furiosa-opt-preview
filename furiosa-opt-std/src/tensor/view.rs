@@ -55,6 +55,9 @@ fn assert_valid_derivation<E2: M>() {
 /// view applies it to the bytes it loads from device memory with [`Self::over`].
 pub(crate) struct Window<E: M> {
     offset: Index,
+    // Elements before the window besides `offset`: the copies an `m![N]` factor makes share one
+    // coordinate, so only a position tells them apart.
+    skip: usize,
     // The base tensor's live-axis mapping, set at construction and left untouched by `retile` (which
     // only narrows `E`). A tile records its axis in `offset` as a live `Symbol` but represents it in
     // `E` as padding; `base_map` keeps the axis live so a partial-view relayout can resolve the
@@ -67,6 +70,7 @@ impl<E: M> std::fmt::Debug for Window<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Window")
             .field("offset", &self.offset)
+            .field("skip", &self.skip)
             .field("base_map", &self.base_map)
             .field("_marker", &self._marker)
             .finish()
@@ -77,6 +81,7 @@ impl<E: M> Clone for Window<E> {
     fn clone(&self) -> Self {
         Self {
             offset: self.offset.clone(),
+            skip: self.skip,
             base_map: self.base_map.clone(),
             _marker: PhantomData,
         }
@@ -88,6 +93,7 @@ impl<E: M> Window<E> {
     pub(crate) fn new() -> Self {
         Self {
             offset: Index::new(),
+            skip: 0,
             base_map: E::to_value(),
             _marker: PhantomData,
         }
@@ -109,6 +115,7 @@ impl<E: M> Window<E> {
             .unwrap_or_else(|kind| panic!("tile start maps to {kind:?} padding"));
         Window {
             offset,
+            skip: self.skip,
             base_map: self.base_map,
             _marker: PhantomData,
         }
@@ -118,6 +125,7 @@ impl<E: M> Window<E> {
     pub(crate) fn redeclare<E2: M>(self) -> Window<E2> {
         Window {
             offset: self.offset,
+            skip: self.skip,
             base_map: self.base_map,
             _marker: PhantomData,
         }
@@ -125,9 +133,10 @@ impl<E: M> Window<E> {
 
     /// A whole view adopts the new axes; a partial view retains its owner's coordinates.
     pub(crate) fn reshape<E2: M>(self) -> Window<E2> {
-        let base_map = reshaped_base::<E, E2>(self.base_map, &self.offset);
+        let base_map = reshaped_base::<E, E2>(self.base_map, &self.offset, self.skip);
         Window {
             offset: self.offset,
+            skip: self.skip,
             base_map,
             _marker: PhantomData,
         }
@@ -136,7 +145,7 @@ impl<E: M> Window<E> {
     /// Element position where this window starts in the base tensor's wire layout, 0 for an untiled
     /// view. Walks the base mapping, so it is computed on demand rather than carried.
     pub(crate) fn window_base(&self) -> usize {
-        crate::storage::window_base(&self.base_map, &self.offset)
+        self.skip + crate::storage::window_base(&self.base_map, &self.offset)
     }
 
     /// Element count of the base tensor.
@@ -204,6 +213,29 @@ impl<'l, D: Scalar, E: M, B: Backend, S> View<'l, D, E, B, S> {
             marker: PhantomData,
         }
     }
+
+    /// Tiles `I` of the factor `Whole`, which sits right inside `Outer`, the outermost factors of `E`.
+    /// A tile of all of `Whole` starts by position, so each copy of an `m![N]` factor is its own.
+    pub(crate) fn retile_factor<Outer: M, Whole: M, I: M, E2: M>(
+        self,
+        start: usize,
+        len: usize,
+        kind: PaddingKind,
+    ) -> View<'l, D, E2, B, S> {
+        assert_valid_derivation::<E2>();
+        let cells = self.window.base_len() / (Outer::SIZE * Whole::SIZE);
+        let offset = self.window.offset.clone();
+        let mut window = self.window.retile::<I, E2>(start, len, kind);
+        if I::to_value() == Whole::to_value() {
+            window.offset = offset;
+            window.skip += start * cells;
+        }
+        View {
+            inner: self.inner,
+            window,
+            marker: PhantomData,
+        }
+    }
 }
 
 impl<'l, D: Scalar, E: M, B: Backend, S: Clone> Clone for View<'l, D, E, B, S> {
@@ -228,8 +260,8 @@ impl<'l, D: Scalar, E: M, B: Backend> From<TensorViewMut<'l, D, E, B>> for Tenso
 
 /// An origin view spanning the owner's extent adopts the new axes, including a tiled prefix.
 /// A displaced or shortened view retains the owner's coordinates for its existing offset.
-fn reshaped_base<E: M, E2: M>(base_map: Mapping, offset: &Index) -> Mapping {
-    if offset.0.iter().all(|(_, value)| *value == 0) && base_map.size() == E::SIZE {
+fn reshaped_base<E: M, E2: M>(base_map: Mapping, offset: &Index, skip: usize) -> Mapping {
+    if skip == 0 && offset.0.iter().all(|(_, value)| *value == 0) && base_map.size() == E::SIZE {
         E2::to_value()
     } else {
         base_map
@@ -336,27 +368,16 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorViewMut<'l, D, E, B> {
         self.window.over::<D, B>(&*self.inner).read()
     }
 
-    /// Transposes from a tensor. Delegates to [`Backend::transpose`], passing both storages and their
-    /// live-axis maps so a partial-view relayout can resolve each offset's wire base.
+    /// Transposes from a tensor. Delegates to [`Backend::transpose`], passing both storages, where
+    /// each view starts in its storage, and the source's live-axis map.
     pub fn transpose<'lsrc, Src: M>(&mut self, src: TensorView<'lsrc, D, Src, B>, allow_broadcast: bool) {
-        self.relayout(src, allow_broadcast, false);
-    }
-
-    pub(crate) fn relayout<Src: M>(
-        &mut self,
-        src: TensorView<'_, D, Src, B>,
-        allow_broadcast: bool,
-        preserve_copies: bool,
-    ) {
         B::transpose::<D, Src, E>(
             self.inner,
             src.inner,
-            &src.window.offset,
-            &self.window.offset,
+            src.window.window_base(),
+            self.window.window_base(),
             &src.window.base_map,
-            &self.window.base_map,
             allow_broadcast,
-            preserve_copies,
         );
     }
 }

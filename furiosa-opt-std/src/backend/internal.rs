@@ -285,22 +285,18 @@ pub trait Backend: Runtime {
         f: impl Fn(D, D2, D3) -> D4 + Sync,
     ) -> Self::Storage<D4>;
 
-    /// Writes a transposed/broadcast view of `src` into `dst`. `src_offset` / `dst_offset` allow
-    /// operating on partial views; `src_map` / `dst_map` are each storage's base (live-axis) mapping,
-    /// where a tiled axis the `Src` / `Dst` *type* carries as padding stays a live `Symbol`, needed
-    /// to resolve a partial-view offset's physical wire base. Each backend applies its own per-storage
-    /// strategy: Cpu/Npu resolve the offset bases against the maps and drive a
-    /// sequencer over the `BufStorage` buffer.
-    #[allow(clippy::too_many_arguments)]
+    /// Writes a transposed/broadcast view of `src` into `dst`. `src_base` / `dst_base` are the
+    /// elements where each view starts in its storage; `src_map` is the source storage's base
+    /// (live-axis) mapping, where a tiled axis the `Src` *type* carries as padding stays a live
+    /// `Symbol`. Each backend applies its own per-storage strategy: Cpu/Npu drive a sequencer over the
+    /// `BufStorage` buffer.
     fn transpose<D: Scalar, Src: M, Dst: M>(
         dst: &mut Self::Storage<D>,
         src: &Self::Storage<D>,
-        src_offset: &Index,
-        dst_offset: &Index,
+        src_base: usize,
+        dst_base: usize,
         src_map: &Mapping,
-        dst_map: &Mapping,
         allow_broadcast: bool,
-        preserve_copies: bool,
     );
 
     /// Reduces the factors of `src`'s mapping absent in `Dst`, returning the result. Axes that `Dst`

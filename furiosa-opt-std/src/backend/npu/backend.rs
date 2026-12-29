@@ -112,22 +112,12 @@ impl internal::Backend for Npu {
     fn transpose<D: Scalar, Src: M, Dst: M>(
         dst: &mut Self::Storage<D>,
         src: &Self::Storage<D>,
-        src_offset: &Index,
-        dst_offset: &Index,
+        src_base: usize,
+        dst_base: usize,
         src_map: &Mapping,
-        dst_map: &Mapping,
         allow_broadcast: bool,
-        preserve_copies: bool,
     ) {
-        dst.transpose::<Src, Dst>(
-            src,
-            src_offset,
-            dst_offset,
-            src_map,
-            dst_map,
-            allow_broadcast,
-            preserve_copies,
-        );
+        dst.transpose::<Src, Dst>(src, src_base, dst_base, src_map, allow_broadcast);
     }
 
     fn reduce<D: MaterializableScalar, Src: M, Dst: M>(

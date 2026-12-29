@@ -132,6 +132,17 @@ fn test_i_macro_escaped_const_number() {
     assert_eq!(i![A % { N }: 3], i![A % 32: 3]);
 }
 
+/// A remainder counts as a factor: dividing by it gives the quotient that completes the axis.
+#[test]
+fn test_remainder_as_factor() {
+    axes![Out = 16];
+    type Local = m![Out % (Out / 2)];
+
+    assert_eq!(<m![Out / ({ Local })]>::SIZE, 2);
+    assert_eq!(<m![Out / ({ Local })]>::to_value(), <m![Out / 8]>::to_value());
+    assert_eq!(<m![Out % ({ Local })]>::to_value(), Local::to_value());
+}
+
 /// `axes![]` accepts trailing commas in any position.
 #[test]
 fn test_axes_macro_trailing_comma_accepted() {

@@ -865,15 +865,10 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorView<'l, D,
         })
         .unwrap_or_else(|e| panic!("{e}"));
         HbmTensorView {
-            inner: View {
-                inner: self.inner.inner.clone(),
-                window: self
-                    .inner
-                    .window
-                    .clone()
-                    .retile::<Index, _>(start, LEN, PaddingKind::Top),
-                marker: PhantomData,
-            },
+            inner: self
+                .inner
+                .clone()
+                .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Top),
             chips: PhantomData,
         }
     }
@@ -1126,11 +1121,9 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorViewMut<'l,
         })
         .unwrap_or_else(|e| panic!("{e}"));
         HbmTensorViewMut {
-            inner: View {
-                inner: self.inner.inner,
-                window: self.inner.window.retile::<Index, _>(start, LEN, PaddingKind::Bottom),
-                marker: PhantomData,
-            },
+            inner: self
+                .inner
+                .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Bottom),
             chips: PhantomData,
         }
     }
@@ -1679,7 +1672,10 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             hole_fill: PaddingKind::Top,
         })
         .unwrap_or_else(|e| panic!("{e}"));
-        let inner = self.inner.retile::<Index, _>(start, LEN);
+        let inner = self
+            .inner
+            .clone()
+            .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Top);
         DmTensorView { inner }
     }
 
@@ -1752,7 +1748,10 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         start: usize,
     ) -> DmTensorView<'l, D, Tiled<Index, Chip, LEN, { PaddingKind::Top }>, Cluster, Slice, Element, B> {
         DmTensorView {
-            inner: self.inner.retile_derived::<Index, _>(start, LEN),
+            inner: self
+                .inner
+                .clone()
+                .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Top),
         }
     }
 
@@ -1780,7 +1779,10 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             hole_fill: PaddingKind::Top,
         })
         .unwrap_or_else(|e| panic!("{e}"));
-        let inner = self.inner.retile::<Index, _>(start, LEN);
+        let inner = self
+            .inner
+            .clone()
+            .retile_factor::<Chip, Cluster, Index, _>(start, LEN, PaddingKind::Top);
         DmTensorView { inner }
     }
 
@@ -1789,7 +1791,10 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         start: usize,
     ) -> DmTensorView<'l, D, Chip, Tiled<Index, Cluster, LEN, { PaddingKind::Top }>, Slice, Element, B> {
         DmTensorView {
-            inner: self.inner.retile_derived::<Index, _>(start, LEN),
+            inner: self
+                .inner
+                .clone()
+                .retile_factor::<Chip, Cluster, Index, _>(start, LEN, PaddingKind::Top),
         }
     }
 
@@ -1947,7 +1952,9 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             hole_fill: PaddingKind::Bottom,
         })
         .unwrap_or_else(|e| panic!("{e}"));
-        let inner = self.inner.retile::<Index, _>(start, LEN);
+        let inner = self
+            .inner
+            .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Bottom);
         DmTensorViewMut { inner }
     }
 
@@ -1956,7 +1963,9 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         start: usize,
     ) -> DmTensorViewMut<'l, D, Tiled<Index, Chip, LEN, { PaddingKind::Bottom }>, Cluster, Slice, Element, B> {
         DmTensorViewMut {
-            inner: self.inner.retile_derived::<Index, _>(start, LEN),
+            inner: self
+                .inner
+                .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Bottom),
         }
     }
 
@@ -1975,7 +1984,9 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
             hole_fill: PaddingKind::Bottom,
         })
         .unwrap_or_else(|e| panic!("{e}"));
-        let inner = self.inner.retile::<Index, _>(start, LEN);
+        let inner = self
+            .inner
+            .retile_factor::<Chip, Cluster, Index, _>(start, LEN, PaddingKind::Bottom);
         DmTensorViewMut { inner }
     }
 
@@ -1984,7 +1995,9 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
         start: usize,
     ) -> DmTensorViewMut<'l, D, Chip, Tiled<Index, Cluster, LEN, { PaddingKind::Bottom }>, Slice, Element, B> {
         DmTensorViewMut {
-            inner: self.inner.retile_derived::<Index, _>(start, LEN),
+            inner: self
+                .inner
+                .retile_factor::<Chip, Cluster, Index, _>(start, LEN, PaddingKind::Bottom),
         }
     }
 

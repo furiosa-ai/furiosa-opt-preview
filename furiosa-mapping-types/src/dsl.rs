@@ -245,6 +245,8 @@ where
 }
 // ANCHOR_END: modulo_impl
 
+impl<L: M, F: Count> Count for Modulo<L, F> {}
+
 /// Truncate expression to the factor mapping's extent.
 #[primitive(mapping::Resize)]
 pub struct Resize<L, F> {

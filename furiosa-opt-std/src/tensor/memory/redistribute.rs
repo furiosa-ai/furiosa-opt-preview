@@ -741,6 +741,41 @@ mod tests {
     use crate::backend::Cpu;
     use crate::{Device, Topology};
 
+    /// On an `m![N]` factor, every position reads and writes its own copy, never the first one.
+    #[test]
+    fn redistributes_each_copy() {
+        axes![Row = 2, Col = 2];
+
+        let mut device = Device::<Cpu>::new(Topology { chips: 2, pes: 4 }).unwrap();
+        let hbm = HbmTensor::<i32, m![2], m![Row, Col], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
+        let swapped = hbm.hbm_chip_shuffle(&mut device.tdma, &[1, 0]);
+        assert_eq!(swapped.view().to_vec(), [4, 5, 6, 7, 0, 1, 2, 3]);
+
+        type Dm<Chip, Cluster, Element> = DmTensor<i32, Chip, Cluster, m![1 # 64], Element, Cpu>;
+        fn cells<Chip: M, Cluster: M, Element: M>(dm: &Dm<Chip, Cluster, Element>) -> Vec<i32> {
+            let cells = dm.view().inner.read().into_vec();
+            let clusters = cells.chunks(64 * Element::SIZE);
+            clusters.flat_map(|cluster| cluster[..Element::SIZE].to_vec()).collect()
+        }
+
+        let chips: Dm<m![2], m![1], m![Row, Col]> = hbm.to_dm(&mut device.tdma);
+        let shuffled = chips.chip_shuffle([1, 0]).to_dm::<m![Row, Col]>(&mut device.tdma);
+        assert_eq!(cells(&shuffled), [4, 5, 6, 7, 0, 1, 2, 3]);
+        let sliced = chips
+            .chip_slice::<m![Row], m![Col]>([0, 1])
+            .to_dm::<m![Col]>(&mut device.tdma);
+        assert_eq!(cells(&sliced), [0, 1, 6, 7]);
+        let sliced = chips.asymmetric_chip_slice::<m![Row], m![Col]>(&mut device.sub, &[1, 0]);
+        assert_eq!(cells(&sliced), [2, 3, 4, 5]);
+
+        let copies = Tensor::<i32, m![2, Row, Col], Cpu>::from_vec(0..8);
+        let clusters = Dm::<m![1], m![2], m![Row, Col]>::from_parts(copies.transpose(false));
+        let swapped = clusters.cluster_swap().to_dm::<m![Row, Col]>(&mut device.tdma);
+        assert_eq!(cells(&swapped), [4, 5, 6, 7, 0, 1, 2, 3]);
+        let sliced = clusters.asymmetric_cluster_slice::<m![Row], m![Col]>(&mut device.sub, &[1, 0]);
+        assert_eq!(cells(&sliced), [2, 3, 4, 5]);
+    }
+
     /// `chip_shuffle().to_dm_prefix` copies `[0, count)` from the peer chip and keeps untouched rows.
     #[test]
     fn chip_shuffle_prefix_copies_live_rows_and_preserves_tail() {

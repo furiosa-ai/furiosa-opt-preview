@@ -302,7 +302,7 @@ impl<D: Scalar, Mapping: M, B: Backend> Tensor<D, Mapping, B> {
     /// for every backend.
     pub fn transpose<Dst: M>(&self, allow_broadcast: bool) -> Tensor<D, Dst, B> {
         let mut dst = Tensor::zeroed();
-        dst.view_mut().relayout(self.view(), allow_broadcast, true);
+        dst.view_mut().transpose(self.view(), allow_broadcast);
         dst
     }
 

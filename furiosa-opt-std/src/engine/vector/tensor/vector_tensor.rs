@@ -2037,6 +2037,10 @@ fn apply_running<D: VeScalar + MaterializableScalar, Mapping: M>(
     let mut values = data.clone().into_vec();
     let ids = tag.clone().into_vec();
     for (slice, (values, ids)) in values.chunks_mut(per_slice).zip(ids.chunks(per_slice)).enumerate() {
+        // A padding slice holds no tags to check and no result to compute.
+        if !matches!(Mapping::map(slice * per_slice), Cell::Index(_)) {
+            continue;
+        }
         let mut carried: Vec<Option<D>> = vec![None; lanes];
         for (flit, (values, ids)) in values.chunks_mut(lanes).zip(ids.chunks(lanes)).enumerate() {
             let reads = ids.iter().map(|&raw| read.admits(exec_id(raw))).collect::<Vec<_>>();

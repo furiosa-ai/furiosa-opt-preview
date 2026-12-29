@@ -16,26 +16,6 @@ use rayon::iter::Either;
 
 pub(crate) mod coordinates;
 
-pub(crate) fn broadcast_padding(mapping: Mapping) -> Mapping {
-    use abi_stable::std_types::RBox;
-
-    match mapping {
-        Mapping::Padding {
-            inner,
-            padding,
-            kind: PaddingKind::Top,
-        } if matches!(&*inner, Mapping::Broadcast { size: 1 }) => Mapping::Broadcast { size: padding },
-        Mapping::Pair { left, right } => {
-            broadcast_padding(RBox::into_inner(left)).pair(broadcast_padding(RBox::into_inner(right)))
-        }
-        Mapping::Stride { inner, stride } => broadcast_padding(RBox::into_inner(inner)).stride(stride),
-        Mapping::Modulo { inner, modulo } => broadcast_padding(RBox::into_inner(inner)).modulo(modulo),
-        Mapping::Resize { inner, resize } => broadcast_padding(RBox::into_inner(inner)).resize(resize),
-        Mapping::Padding { inner, padding, kind } => broadcast_padding(RBox::into_inner(inner)).padding(padding, kind),
-        Mapping::Symbol { .. } | Mapping::Broadcast { .. } => mapping,
-    }
-}
-
 /// Where each position of a transpose's destination reads its source.
 pub(crate) enum Reads {
     /// The sequencer's walk over the source.
@@ -191,7 +171,7 @@ pub(crate) fn broadcast_axes(src: &Mapping, dst: &Mapping) -> Mapping {
 mod tests {
     use furiosa_mapping::*;
 
-    use super::{broadcast_axes, broadcast_padding};
+    use super::broadcast_axes;
     use crate::backend::Cpu;
     use crate::tensor::Tensor;
 
@@ -385,15 +365,14 @@ mod tests {
         assert_eq!(target.into_vec(), [-7, -7, -7, -7, 1, 2, 3, 4]);
     }
 
+    /// Padding holds no copy of the live cells, so a program that reads it fails on the host too.
     #[test]
-    fn preserves_padding_constraints() {
-        for mapping in [
-            <m![A # 8]>::to_value(),
-            Mapping::identity().padding(8, PaddingKind::Zero),
-            Mapping::identity().padding(8, PaddingKind::Bottom),
-        ] {
-            assert_eq!(broadcast_padding(mapping.clone()), mapping);
-        }
+    fn transpose_leaves_padding_unwritten() {
+        let source = Tensor::<i32, m![A], Cpu>::from_vec(1..=4);
+        let padded: Tensor<i32, m![1 # 2, A], Cpu> = source.transpose(true);
+        assert_eq!(padded.into_vec(), [1, 2, 3, 4, 0, 0, 0, 0]);
+        let copied: Tensor<i32, m![2, A], Cpu> = source.transpose(true);
+        assert_eq!(copied.into_vec(), [1, 2, 3, 4, 1, 2, 3, 4]);
     }
 
     /// `broadcast_axes` is the symbol-level narrowing of `dst.carve(src)`: it keeps the SAME live axes

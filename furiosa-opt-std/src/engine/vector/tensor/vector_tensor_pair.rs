@@ -83,7 +83,6 @@ type GroupTensorData<S, D, Chip, Cluster, Slice, Time, Packet, const W: Way = { 
 /// Each group uses `VeTensorData` with `Group` state, which prevents:
 /// - `stash()` operations on individual groups
 /// - Common operations (fxp_to_fp, split, concat, fp_to_fxp) on individual groups
-#[derive(Debug)]
 pub struct VectorTensorPair<
     'l,
     const T: Tu,
@@ -101,6 +100,28 @@ pub struct VectorTensorPair<
     pub(crate) group0: GroupTensorData<S, D, Chip, Cluster, Slice, SplitTime, Packet, W>,
 
     pub(crate) group1: GroupTensorData<S, D, Chip, Cluster, Slice, SplitTime, Packet, W>,
+}
+
+impl<
+    'l,
+    const T: Tu,
+    D: VeScalar,
+    S: stage::Stage,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    SplitTime: M,
+    Packet: M,
+    const W: Way,
+> std::fmt::Debug for VectorTensorPair<'l, T, D, S, Chip, Cluster, Slice, SplitTime, Packet, W>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VectorTensorPair")
+            .field("device", &self.device)
+            .field("group0", &self.group0)
+            .field("group1", &self.group1)
+            .finish()
+    }
 }
 
 // ============================================================================

@@ -352,6 +352,44 @@ mod tests {
     use super::*;
     use crate::backend::Cpu;
 
+    /// Tensors are `Debug` and `Clone` over any mapping, so an axis name needs neither.
+    #[test]
+    fn debug_and_clone_ask_nothing_of_the_mapping() {
+        use std::fmt::Debug;
+        use std::marker::PhantomData;
+
+        use crate::tensor::memory::*;
+
+        struct Opaque;
+        struct Axis<T>(PhantomData<T>);
+        impl<T: 'static> AxisName for Axis<T> {
+            const NAME: Ident = Ident::A;
+            const SIZE: usize = 4;
+        }
+        type Custom = Axis<Opaque>;
+
+        fn debug<T: Debug>() {}
+        fn clone<T: Debug + Clone>() {}
+        fn check<E: M>() {
+            debug::<HbmTensor<i32, E, E>>();
+            debug::<HbmTensorViewMut<'_, i32, E, E>>();
+            debug::<DmTensor<i32, E, E, E, E>>();
+            debug::<DmTensorViewMut<'_, i32, E, E, E, E>>();
+            debug::<TrfTensor<i32, E, E, E, E, E>>();
+            debug::<TensorViewMut<'_, i32, E>>();
+            clone::<Tensor<i32, E>>();
+            clone::<TensorView<'_, i32, E>>();
+            clone::<HostTensor<i32, E>>();
+            clone::<HbmTensorView<'_, i32, E, E>>();
+            clone::<DmTensorView<'_, i32, E, E, E, E>>();
+            clone::<VrfTensor<i32, E, E, E, E>>();
+        }
+        check::<m![Custom]>();
+
+        let tensor = HostTensor::<i32, m![Custom], Cpu>::from_vec(0..4);
+        assert_eq!(format!("{:?}", tensor.clone()), format!("{tensor:?}"));
+    }
+
     /// Owned `Tensor::reshape` REBUILDS the storage under the new axes (`MathStorage::reshape` /
     /// `BufStorage::reshape`), so it supports an arbitrary wire-order-preserving RELABEL — even to
     /// fresh symbols a borrowed view could not resolve against its base `axes`. This is exactly the

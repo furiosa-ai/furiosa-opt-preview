@@ -35,7 +35,6 @@ pub struct PositionBegin;
 impl Position for PositionBegin {}
 
 /// Tensor streamed through the Tensor Unit pipeline.
-#[derive(Debug)]
 pub struct TuTensor<
     'l,
     const T: Tu,
@@ -53,6 +52,19 @@ pub struct TuTensor<
     pub(crate) _position: PhantomData<P>,
     /// The flits each slice writes of a filtered stream; `None` writes every flit.
     pub(crate) written: Option<Written>,
+}
+
+impl<'l, const T: Tu, P: Position, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
+    std::fmt::Debug for TuTensor<'l, T, P, D, Chip, Cluster, Slice, Time, Packet, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TuTensor")
+            .field("device", &self.device)
+            .field("inner", &self.inner)
+            .field("_position", &self._position)
+            .field("written", &self.written)
+            .finish()
+    }
 }
 
 impl<'l, const T: Tu, P: Position, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>

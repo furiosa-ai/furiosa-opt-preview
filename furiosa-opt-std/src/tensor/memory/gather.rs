@@ -14,7 +14,6 @@ mod window;
 
 /// A deferred gather whose `Stage` determines the available index and prefix.
 #[primitive(GatherPlan)]
-#[derive(Debug)]
 pub struct GatherPlan<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, Stage, B: Backend = CurrentBackend>
 where
     Stage: GatherStage<B>,
@@ -27,13 +26,38 @@ where
     _marker: PhantomData<(Chip, TableAxes, IndexedAxis)>,
 }
 
-#[derive(Debug)]
+impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, Stage, B: Backend> std::fmt::Debug
+    for GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, Stage, B>
+where
+    Stage: GatherStage<B>,
+    Stage::IndexTensor<'l>: std::fmt::Debug,
+    Stage::Prefix: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatherPlan")
+            .field("table", &self.table)
+            .field("payload", &self.payload)
+            .field("index", &self.index)
+            .field("prefix", &self.prefix)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
+
 struct GatherTable<'l, D: Scalar, Chip: M, Element: M, B: Backend> {
     source: TableSource<'l, D, Chip, Element, B>,
     prefix: Option<BatchPrefix<'l, B>>,
 }
 
-#[derive(Debug)]
+impl<'l, D: Scalar, Chip: M, Element: M, B: Backend> std::fmt::Debug for GatherTable<'l, D, Chip, Element, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatherTable")
+            .field("source", &self.source)
+            .field("prefix", &self.prefix)
+            .finish()
+    }
+}
+
 enum TableSource<'l, D: Scalar, Chip: M, Element: M, B: Backend> {
     /// One tensor's storage, read when the gather executes.
     Tensor(&'l HbmTensor<D, Chip, Element, B>),
@@ -45,8 +69,18 @@ enum TableSource<'l, D: Scalar, Chip: M, Element: M, B: Backend> {
     Window(Vec<HbmTensorView<'l, D, Chip, Element, B>>),
 }
 
+impl<D: Scalar, Chip: M, Element: M, B: Backend> std::fmt::Debug for TableSource<'_, D, Chip, Element, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tensor(tensor) => f.debug_tuple("Tensor").field(tensor).finish(),
+            Self::View(view) => f.debug_tuple("View").field(view).finish(),
+            Self::Blocks(blocks) => f.debug_tuple("Blocks").field(blocks).finish(),
+            Self::Window(views) => f.debug_tuple("Window").field(views).finish(),
+        }
+    }
+}
+
 /// Runtime lengths that shorten each batch of an indexed transfer.
-#[derive(Debug)]
 pub(super) struct BatchPrefix<'l, B: Backend> {
     lengths: PrefixLengths<'l, B>,
     batch: Mapping,
@@ -54,10 +88,29 @@ pub(super) struct BatchPrefix<'l, B: Backend> {
     offset: i32,
 }
 
-#[derive(Debug)]
+impl<B: Backend> std::fmt::Debug for BatchPrefix<'_, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchPrefix")
+            .field("lengths", &self.lengths)
+            .field("batch", &self.batch)
+            .field("sparse", &self.sparse)
+            .field("offset", &self.offset)
+            .finish()
+    }
+}
+
 enum PrefixLengths<'l, B: Backend> {
     Hbm(HbmBufferSlice<'l, B>),
     Spm(B::Storage<i32>),
+}
+
+impl<B: Backend> std::fmt::Debug for PrefixLengths<'_, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Hbm(lengths) => f.debug_tuple("Hbm").field(lengths).finish(),
+            Self::Spm(lengths) => f.debug_tuple("Spm").field(lengths).finish(),
+        }
+    }
 }
 
 pub(super) enum LoadedLengths<'a, B: Backend> {
@@ -145,22 +198,39 @@ pub struct Begin;
 /// Byte offsets held in HBM have been supplied; the index's own mapping is the domain.
 #[primitive(IndexedByteOffsets)]
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct IndexedByteOffsets<Chip: M, Domain: M>(PhantomData<(Chip, Domain)>);
+
+impl<Chip: M, Domain: M> std::fmt::Debug for IndexedByteOffsets<Chip, Domain> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("IndexedByteOffsets").field(&self.0).finish()
+    }
+}
 
 /// SPM positions over `Domain`, the named cluster axes followed by the index list.
 #[primitive(IndexedPositions)]
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct IndexedPositions<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M>(
     PhantomData<(Chip, IdxCluster, IdxPe, IdxElement, Domain)>,
 );
 
+impl<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M> std::fmt::Debug
+    for IndexedPositions<Chip, IdxCluster, IdxPe, IdxElement, Domain>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("IndexedPositions").field(&self.0).finish()
+    }
+}
+
 /// Runs a runtime-valid prefix of the index positions.
 #[primitive(Prefixed)]
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct Prefixed<Stage>(PhantomData<Stage>);
+
+impl<Stage> std::fmt::Debug for Prefixed<Stage> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Prefixed").field(&self.0).finish()
+    }
+}
 
 impl sealed::Sealed for Begin {}
 impl<Chip: M, Domain: M> sealed::Sealed for IndexedByteOffsets<Chip, Domain> {}

@@ -19,21 +19,34 @@ use crate::tensor::Tensor;
 // ANCHOR: buf_tensor_def
 /// A generic buffer-backed tensor.
 /// Anything that holds data in a memory `Buf` and can be streamed in or out.
-#[derive(Debug)]
 pub struct MemTensor<D: Scalar, Buf: M> {
     inner: Tensor<D, Buf>,
 }
 // ANCHOR_END: buf_tensor_def
 
+impl<D: Scalar, Buf: M> std::fmt::Debug for MemTensor<D, Buf> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemTensor").field("inner", &self.inner).finish()
+    }
+}
+
 // ANCHOR: stream_tensor_def
 /// A streaming view of a tensor in flight.
 /// `Packet` is the per-cycle shape and `Time` is the multi-cycle shape.
-#[derive(Debug)]
 pub struct StreamTensor<'l, D: Scalar, Time: M, Packet: M> {
     inner: Tensor<D, Pair<Time, Packet>>,
     _marker: PhantomData<&'l ()>,
 }
 // ANCHOR_END: stream_tensor_def
+
+impl<'l, D: Scalar, Time: M, Packet: M> std::fmt::Debug for StreamTensor<'l, D, Time, Packet> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamTensor")
+            .field("inner", &self.inner)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
 
 // ANCHOR: buf_tensor_read_write
 impl<D: Scalar, Buf: M> MemTensor<D, Buf> {

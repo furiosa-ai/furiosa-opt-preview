@@ -80,7 +80,6 @@ pub trait AxesToSlice: std::fmt::Debug + Clone {
 /// A deferred SRAM redistribution whose type tracks its mapping and valid next stages.
 /// Continue with shuffle or slice methods, then materialize with `to_dm` or `to_dm_view`.
 #[primitive(DmRedistributeView)]
-#[derive(Debug)]
 pub struct DmRedistributeView<
     'l,
     D: Scalar,
@@ -96,6 +95,28 @@ pub struct DmRedistributeView<
     input: DmTensorView<'l, D, Chip, Cluster, Slice, SourceElement, B>,
     sources: Vec<(ClusterPlacement, Axes::Indices)>,
     _marker: PhantomData<(Element, State)>,
+}
+
+impl<
+    'l,
+    D: Scalar,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    Element: M,
+    SourceElement: M,
+    Axes: AxesToSlice,
+    State: RedistributionStage,
+    B: Backend,
+> std::fmt::Debug for DmRedistributeView<'l, D, Chip, Cluster, Slice, Element, SourceElement, Axes, State, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DmRedistributeView")
+            .field("input", &self.input)
+            .field("sources", &self.sources)
+            .field("_marker", &self._marker)
+            .finish()
+    }
 }
 
 #[doc(hidden)]
@@ -162,8 +183,19 @@ impl CanRedistributeTo<ClusterSlice> for ChipSlice {}
 impl CanRedistributeTo<ClusterSlice> for ClusterSlice {}
 
 #[doc(hidden)]
-#[derive(Debug, Clone)]
 pub struct AxesToSliceList<Axes, AxisToSlice>(PhantomData<(Axes, AxisToSlice)>);
+
+impl<Axes, AxisToSlice> std::fmt::Debug for AxesToSliceList<Axes, AxisToSlice> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AxesToSliceList").field(&self.0).finish()
+    }
+}
+
+impl<Axes, AxisToSlice> Clone for AxesToSliceList<Axes, AxisToSlice> {
+    fn clone(&self) -> Self {
+        Self(PhantomData)
+    }
+}
 
 impl<Axes: AxesToSlice, AxisToSlice: M> AxesToSlice for AxesToSliceList<Axes, AxisToSlice> {
     type Indices = (Axes::Indices, usize);
@@ -181,8 +213,19 @@ impl<Axes: AxesToSlice, AxisToSlice: M> AxesToSlice for AxesToSliceList<Axes, Ax
     }
 }
 
-#[derive(Debug, Clone)]
 struct AxisSlicedMapping<Axes, Element>(PhantomData<(Axes, Element)>);
+
+impl<Axes, Element> std::fmt::Debug for AxisSlicedMapping<Axes, Element> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AxisSlicedMapping").field(&self.0).finish()
+    }
+}
+
+impl<Axes, Element> Clone for AxisSlicedMapping<Axes, Element> {
+    fn clone(&self) -> Self {
+        Self(PhantomData)
+    }
+}
 
 impl<Axes: AxesToSlice, Element: M> M for AxisSlicedMapping<Axes, Element> {
     const SIZE: usize = Element::SIZE;

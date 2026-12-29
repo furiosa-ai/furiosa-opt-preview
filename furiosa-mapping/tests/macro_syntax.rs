@@ -1,6 +1,9 @@
 //! Tests for the `axes!`, `m!` and `i!` macros themselves: escaped constants and trailing commas.
 //! Each case declares its own axes, so nothing is shared across them.
 
+use std::fmt::Debug;
+use std::marker::PhantomData;
+
 use furiosa_mapping::*;
 use furiosa_mapping_macro::{axes, i, m};
 
@@ -51,6 +54,27 @@ fn test_m_macro_generic_axis_padding_extent() {
     axes![Tiles = 8];
 
     assert_eq!(extent_from_axis::<Tiles>(), <m![1 # 8]>::to_value());
+}
+
+/// An axis name needs neither `Debug` nor `Clone`, and the mappings over it have both.
+#[test]
+fn test_m_macro_axis_name_without_debug_or_clone() {
+    struct Opaque;
+    struct Axis<T>(PhantomData<T>);
+    impl<T: 'static> AxisName for Axis<T> {
+        const NAME: Ident = Ident::A;
+        const SIZE: usize = 16;
+    }
+    type Custom = Axis<Opaque>;
+
+    fn value<E: M + Debug + Clone>() -> Mapping {
+        E::to_value()
+    }
+
+    axes![A = 16];
+    assert_eq!(value::<m![Custom]>(), <m![A]>::to_value());
+    assert_eq!(value::<m![Custom / 4, Custom % 4]>(), <m![A / 4, A % 4]>::to_value());
+    assert_eq!(value::<m![Custom = 8 # 32]>(), <m![A = 8 # 32]>::to_value());
 }
 
 fn mappings_from_axes<Width: AxisName, Factor: AxisName>() -> (Mapping, Mapping, Mapping, Mapping) {

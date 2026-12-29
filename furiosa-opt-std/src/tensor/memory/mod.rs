@@ -55,9 +55,22 @@ fn span_shift<Slice: M>(depth: usize) -> usize {
 /// entire legitimate lifetime is between `fetch_zero_point_sub` and `contract_outer`, both
 /// engine-internal (`TuTensor`/bare `Tensor`), never through this public host-facing wrapper.
 #[primitive(HostTensor)]
-#[derive(Debug, Clone)]
 pub struct HostTensor<D: MaterializableScalar, Element: M, B: Backend = CurrentBackend> {
     inner: Tensor<D, Element, B>,
+}
+
+impl<D: MaterializableScalar, Element: M, B: Backend> std::fmt::Debug for HostTensor<D, Element, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostTensor").field("inner", &self.inner).finish()
+    }
+}
+
+impl<D: MaterializableScalar, Element: M, B: Backend> Clone for HostTensor<D, Element, B> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 impl<D: MaterializableScalar, Element: M, B: Backend> From<Tensor<D, Element, B>> for HostTensor<D, Element, B> {
@@ -567,11 +580,30 @@ impl<D: Scalar, Chip: M, Element: M, B: Backend> HbmTensor<D, Chip, Element, B> 
 /// View of an HBM tensor, over every chip of it ([`AllChips`]) or over the chips a
 /// [`chip_tile`](Self::chip_tile) selects ([`SomeChips`]).
 #[primitive(HbmTensorView)]
-#[derive(Debug, Clone)]
 pub struct HbmTensorView<'l, D: Scalar, Chip: M, Element: M, B: Backend = CurrentBackend, Chips = AllChips> {
     /// The view's cells, over the base tensor's device memory.
     inner: View<'l, D, Pair<Chip, Element>, B, HbmBufferSlice<'l, B>>,
     chips: PhantomData<Chips>,
+}
+
+impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> std::fmt::Debug
+    for HbmTensorView<'l, D, Chip, Element, B, Chips>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HbmTensorView")
+            .field("inner", &self.inner)
+            .field("chips", &self.chips)
+            .finish()
+    }
+}
+
+impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> Clone for HbmTensorView<'l, D, Chip, Element, B, Chips> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            chips: PhantomData,
+        }
+    }
 }
 
 /// Marks an HBM view over every chip of its tensor, which a launch binds.
@@ -998,11 +1030,21 @@ impl<'l, D: MaterializableScalar, Chip: M, Element: M, B: Backend, Chips>
 
 /// Mutable view of an HBM tensor; see [`HbmTensorView`] for `Chips`.
 #[primitive(HbmTensorViewMut)]
-#[derive(Debug)]
 pub struct HbmTensorViewMut<'l, D: Scalar, Chip: M, Element: M, B: Backend = CurrentBackend, Chips = AllChips> {
     /// The view's cells, over the base tensor's device memory.
     inner: View<'l, D, Pair<Chip, Element>, B, HbmBufferSliceMut<'l, B>>,
     chips: PhantomData<Chips>,
+}
+
+impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> std::fmt::Debug
+    for HbmTensorViewMut<'l, D, Chip, Element, B, Chips>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HbmTensorViewMut")
+            .field("inner", &self.inner)
+            .field("chips", &self.chips)
+            .finish()
+    }
 }
 
 impl<'l, D: Scalar, Chip: M, Element: M, B: Backend> HbmTensorViewMut<'l, D, Chip, Element, B, AllChips> {
@@ -1191,10 +1233,20 @@ impl<D: MaterializableScalar, Chip: M, Element: M, Chips> HbmTensorViewMut<'_, D
 
 /// Tensor stored in scratchpad memory. `Pe` places the payload across the cluster's fused PEs.
 #[primitive(SpmTensor)]
-#[derive(Debug)]
 pub struct SpmTensor<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend = CurrentBackend> {
     inner: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Pe, Element>>>, B>,
     _marker: PhantomData<(D, Chip, Cluster, Pe, Element)>,
+}
+
+impl<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend> std::fmt::Debug
+    for SpmTensor<D, Chip, Cluster, Pe, Element, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpmTensor")
+            .field("inner", &self.inner)
+            .field("_marker", &self._marker)
+            .finish()
+    }
 }
 
 impl<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend> SpmTensor<D, Chip, Cluster, Pe, Element, B> {
@@ -1234,12 +1286,22 @@ impl<D: Scalar, Chip: M, Cluster: M, Pe: M, Element: M, B: Backend> SpmTensor<D,
 
 /// Tensor stored in data memory.
 #[primitive(DmTensor)]
-#[derive(Debug)]
 pub struct DmTensor<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend = CurrentBackend> {
     pub(crate) inner: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Slice, Element>>>, B>,
     // The resident SRAM allocation this tensor names and keeps live; `None` for a tensor the
     // compiled program places itself.
     owner: Option<B::Buffer>,
+}
+
+impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> std::fmt::Debug
+    for DmTensor<D, Chip, Cluster, Slice, Element, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DmTensor")
+            .field("inner", &self.inner)
+            .field("owner", &self.owner)
+            .finish()
+    }
 }
 
 /// Allocation failure for a runtime-owned DM tensor.
@@ -1431,16 +1493,40 @@ impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> DmTensor<
 
 /// Mutable view of a data memory tensor.
 #[primitive(DmTensorViewMut)]
-#[derive(Debug)]
 pub struct DmTensorViewMut<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend = CurrentBackend> {
     pub(crate) inner: TensorViewMut<'l, D, Pair<Chip, Pair<Cluster, Pair<Slice, Element>>>, B>,
 }
 
+impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> std::fmt::Debug
+    for DmTensorViewMut<'l, D, Chip, Cluster, Slice, Element, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DmTensorViewMut").field("inner", &self.inner).finish()
+    }
+}
+
 /// View of a data memory tensor.
 #[primitive(DmTensorView)]
-#[derive(Debug, Clone)]
 pub struct DmTensorView<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend = CurrentBackend> {
     pub(crate) inner: TensorView<'l, D, Pair<Chip, Pair<Cluster, Pair<Slice, Element>>>, B>,
+}
+
+impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> std::fmt::Debug
+    for DmTensorView<'l, D, Chip, Cluster, Slice, Element, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DmTensorView").field("inner", &self.inner).finish()
+    }
+}
+
+impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> Clone
+    for DmTensorView<'l, D, Chip, Cluster, Slice, Element, B>
+{
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
@@ -1996,12 +2082,22 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
 // ANCHOR: trf_tensor_def
 /// Tensor stored in the tensor register file.
 #[primitive(TrfTensor)]
-#[derive(Debug)]
 pub struct TrfTensor<D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Element: M, B: Backend = CurrentBackend> {
     pub(crate) inner: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Slice, Pair<Lane, Element>>>>, B>,
     _marker: PhantomData<(D, Chip, Cluster, Slice, Lane, Element)>,
 }
 // ANCHOR_END: trf_tensor_def
+
+impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Element: M, B: Backend> std::fmt::Debug
+    for TrfTensor<D, Chip, Cluster, Slice, Lane, Element, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrfTensor")
+            .field("inner", &self.inner)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
 
 impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Element: M, B: Backend>
     TrfTensor<D, Chip, Cluster, Slice, Lane, Element, B>
@@ -2045,12 +2141,33 @@ impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Element: M, B: Backend>
 // ANCHOR: vrf_tensor_def
 /// Tensor stored in the vector register file (VRF).
 #[primitive(VrfTensor)]
-#[derive(Debug, Clone)]
 pub struct VrfTensor<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend = CurrentBackend> {
     pub(crate) inner: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Slice, Element>>>, B>,
     _marker: PhantomData<(D, Chip, Cluster, Slice, Element)>,
 }
 // ANCHOR_END: vrf_tensor_def
+
+impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> std::fmt::Debug
+    for VrfTensor<D, Chip, Cluster, Slice, Element, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VrfTensor")
+            .field("inner", &self.inner)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
+
+impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend> Clone
+    for VrfTensor<D, Chip, Cluster, Slice, Element, B>
+{
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
 
 impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
     VrfTensor<D, Chip, Cluster, Slice, Element, B>
@@ -2143,10 +2260,17 @@ impl<D: MaterializableScalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Back
 }
 
 /// Tensor stored in dot product engine
-#[derive(Debug)]
 pub struct DpeTensor<D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Lane: M, Packet: M, B: Backend = CurrentBackend>
 {
     inner: Tensor<D, Pair<Chip, Pair<Cluster, Pair<Slice, Pair<Time, Pair<Lane, Packet>>>>>, B>,
+}
+
+impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Lane: M, Packet: M, B: Backend> std::fmt::Debug
+    for DpeTensor<D, Chip, Cluster, Slice, Time, Lane, Packet, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DpeTensor").field("inner", &self.inner).finish()
+    }
 }
 
 impl<D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Lane: M, Packet: M, B: Backend>
@@ -2528,7 +2652,6 @@ mod tests {
 /// A host-to-HBM transfer, as a [`Prepared`] holds it: into a fresh tensor, or into `To` once
 /// [`Prepared::output`] names one; see [`HostTensor::to_hbm`].
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct ToHbm<'t, D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backend, To = Returned> {
     host: Source<'t, D, Element, B>,
     dma: &'t mut DmaContext<{ Dma::Pcie }, B>,
@@ -2536,12 +2659,33 @@ pub struct ToHbm<'t, D: MaterializableScalar, Element: M, Chip: M, Element2: M, 
     _marker: PhantomData<(Chip, Element2)>,
 }
 
+impl<'t, D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backend, To: std::fmt::Debug> std::fmt::Debug
+    for ToHbm<'t, D, Element, Chip, Element2, B, To>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToHbm")
+            .field("host", &self.host)
+            .field("dma", &self.dma)
+            .field("to", &self.to)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
+
 /// The host values a transfer to HBM copies: a host tensor, relaid out from its own storage, or
 /// host bytes a view types.
-#[derive(Debug)]
 enum Source<'t, D: MaterializableScalar, Element: M, B: Backend> {
     Tensor(&'t HostTensor<D, Element, B>),
     View(HostTensorView<'t, D, Element, B>),
+}
+
+impl<D: MaterializableScalar, Element: M, B: Backend> std::fmt::Debug for Source<'_, D, Element, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tensor(tensor) => f.debug_tuple("Tensor").field(tensor).finish(),
+            Self::View(view) => f.debug_tuple("View").field(view).finish(),
+        }
+    }
 }
 
 impl<D: MaterializableScalar, Element: M, B: Backend> Source<'_, D, Element, B> {
@@ -2619,12 +2763,24 @@ impl<'t, 'h, D: MaterializableScalar, Element: M, Chip: M, Element2: M, B: Backe
 /// An HBM-to-host transfer, as a [`Prepared`] holds it: into a fresh tensor, or into `To` once
 /// [`Prepared::output`] names one; see [`HbmTensor::to_host`].
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct ToHost<'t, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend, To = Returned> {
     hbm: &'t HbmTensor<D, Chip, Element, B>,
     dma: &'t mut DmaContext<{ Dma::Pcie }, B>,
     to: To,
     _marker: PhantomData<Element2>,
+}
+
+impl<'t, D: MaterializableScalar, Chip: M, Element: M, Element2: M, B: Backend, To: std::fmt::Debug> std::fmt::Debug
+    for ToHost<'t, D, Chip, Element, Element2, B, To>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToHost")
+            .field("hbm", &self.hbm)
+            .field("dma", &self.dma)
+            .field("to", &self.to)
+            .field("_marker", &self._marker)
+            .finish()
+    }
 }
 
 /// Reads into storage in the HBM layout, which becomes the host tensor as it is when `Element2`

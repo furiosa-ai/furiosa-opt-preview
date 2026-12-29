@@ -30,6 +30,9 @@ How entries are written:
 
 ### Changed
 
+- `AxisName` and `M` no longer require `Debug` and `Clone`, so a hand-written axis name implements
+  neither. Mappings and tensors are `Debug` (and `Clone` where they were) over any mapping; generic
+  code that prints or clones a value of an `M` or `AxisName` parameter itself names that bound.
 - A build reads a kernel that any earlier build compiled from the same request, also after a
   build of other sources: `<FURIOSA_OPT_OUT_DIR>/shared` keeps each compiled request under a name
   made from its content. Builds of different source trees that share a kernel directory, such

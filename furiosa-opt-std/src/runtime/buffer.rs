@@ -246,7 +246,6 @@ impl Region {
 }
 
 /// Part of a [`HbmBuffer`] to read: some of its chips and a byte range of each.
-#[derive(Debug)]
 pub struct HbmBufferSlice<'a, B: Runtime = CurrentBackend> {
     pub(crate) buffer: &'a B::Buffer,
     pub(crate) region: Region,
@@ -254,11 +253,29 @@ pub struct HbmBufferSlice<'a, B: Runtime = CurrentBackend> {
     pub(crate) behind: &'a [B::Buffer],
 }
 
+impl<'a, B: Runtime> Debug for HbmBufferSlice<'a, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HbmBufferSlice")
+            .field("buffer", &self.buffer)
+            .field("region", &self.region)
+            .field("behind", &self.behind)
+            .finish()
+    }
+}
+
 /// Part of a [`HbmBuffer`] to write: some of its chips and a byte range of each.
-#[derive(Debug)]
 pub struct HbmBufferSliceMut<'a, B: Runtime = CurrentBackend> {
     pub(crate) buffer: &'a mut B::Buffer,
     pub(crate) region: Region,
+}
+
+impl<'a, B: Runtime> Debug for HbmBufferSliceMut<'a, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HbmBufferSliceMut")
+            .field("buffer", &self.buffer)
+            .field("region", &self.region)
+            .finish()
+    }
 }
 
 impl<'a, B: Backend> HbmBufferSlice<'a, B> {

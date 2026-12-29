@@ -5,13 +5,21 @@ use crate::engine::vector::tensor::VeTensorShape;
 use crate::tensor::Tensor;
 use crate::tensor::memory::DmTensor;
 
-#[derive(Debug)]
 /// A scalar-register payload, independent of the pass's register-file port.
 pub enum Register<D: VeScalar, Mapping: M> {
     /// A compile-time scalar shared by the stream.
     Constant(D),
     /// A runtime SRAM scalar broadcast within each slice.
     Scalar(Tensor<D, Mapping>),
+}
+
+impl<D: VeScalar, Mapping: M> std::fmt::Debug for Register<D, Mapping> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Constant(value) => f.debug_tuple("Constant").field(value).finish(),
+            Self::Scalar(tensor) => f.debug_tuple("Scalar").field(tensor).finish(),
+        }
+    }
 }
 
 impl<D: VeScalar, Mapping: M> Clone for Register<D, Mapping> {

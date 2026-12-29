@@ -126,13 +126,21 @@ impl<D: VeScalar + Display> Display for Cmp<D> {
 
 /// What a slot's register-file port reads. A VE pass has exactly one such port, so these two reads
 /// are mutually exclusive and the choice belongs in the payload rather than alongside it.
-#[derive(Debug)]
 pub enum RfPort<D: VeScalar, Mapping: M> {
     /// Reads an external register: the VRF tensor, already transposed to the op's tensor shape.
     External(Tensor<D, Mapping>),
     /// Reads the stash. It carries no value here because the stashed tensor is the pipeline's, not
     /// the operand's.
     Stash,
+}
+
+impl<D: VeScalar, Mapping: M> Debug for RfPort<D, Mapping> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::External(tensor) => f.debug_tuple("External").field(tensor).finish(),
+            Self::Stash => f.write_str("Stash"),
+        }
+    }
 }
 
 /// One binary VE pass's slots: each immediate register holds a constant, the rf port holds a register

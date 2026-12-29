@@ -65,9 +65,14 @@ impl sealed::Sealed for Spent {}
 /// [`StashTransition`](crate::engine::vector::operand::StashTransition) rather than a wrong number.
 ///
 /// [module docs]: crate::engine::vector::stash_slot
-#[derive(Debug)]
 pub struct Occupied<D: VeScalar, Mapping: M, const W: Way> {
     data: Tensor<D, Mapping>,
+}
+
+impl<D: VeScalar, Mapping: M, const W: Way> Debug for Occupied<D, Mapping, W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Occupied").field("data", &self.data).finish()
+    }
 }
 
 impl<D: VeScalar, Mapping: M, const W: Way> Occupied<D, Mapping, W> {

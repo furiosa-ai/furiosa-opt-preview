@@ -9,8 +9,21 @@ use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 
 /// A tile mapping derived from its source mapping instead of supplied by an API caller.
-#[derive(Debug, Clone)]
 pub(crate) struct Tiled<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind>(PhantomData<(Index, Element)>);
+
+impl<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind> std::fmt::Debug
+    for Tiled<Index, Element, LEN, HOLE_FILL>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Tiled").field(&self.0).finish()
+    }
+}
+
+impl<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind> Clone for Tiled<Index, Element, LEN, HOLE_FILL> {
+    fn clone(&self) -> Self {
+        Self(PhantomData)
+    }
+}
 
 impl<Index: M, Element: M, const LEN: usize, const HOLE_FILL: PaddingKind> M for Tiled<Index, Element, LEN, HOLE_FILL> {
     const SIZE: usize = Element::SIZE;
@@ -40,7 +53,6 @@ fn assert_valid_derivation<E2: M>() {
 /// Which cells of a base tensor a view covers, without the base's cells: an offset into the base,
 /// with the view's own mapping `E` at the type level. A [`View`] pairs it with the cells; an HBM
 /// view applies it to the bytes it loads from device memory with [`Self::over`].
-#[derive(Debug, Clone)]
 pub(crate) struct Window<E: M> {
     offset: Index,
     // The base tensor's live-axis mapping, set at construction and left untouched by `retile` (which
@@ -49,6 +61,26 @@ pub(crate) struct Window<E: M> {
     // offset's physical wire base against the real layout (see [`Backend::transpose`]).
     base_map: Mapping,
     _marker: PhantomData<E>,
+}
+
+impl<E: M> std::fmt::Debug for Window<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Window")
+            .field("offset", &self.offset)
+            .field("base_map", &self.base_map)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
+
+impl<E: M> Clone for Window<E> {
+    fn clone(&self) -> Self {
+        Self {
+            offset: self.offset.clone(),
+            base_map: self.base_map.clone(),
+            _marker: PhantomData,
+        }
+    }
 }
 
 impl<E: M> Window<E> {

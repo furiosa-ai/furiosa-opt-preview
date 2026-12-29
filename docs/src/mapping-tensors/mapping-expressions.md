@@ -42,7 +42,6 @@ Every mapping expression implements the `M` trait, which provides the buffer siz
 // Inside `furiosa_opt_std::prelude`...
 # extern crate furiosa_opt_std;
 # use furiosa_opt_std::prelude::*;
-# use std::fmt::Debug;
 {{#include ../../../furiosa-mapping-types/src/dsl.rs:trait_m}}
 
 /// A live tensor index: a map from axis identifiers to coordinate values.

@@ -11,7 +11,6 @@ use std::num::NonZeroUsize;
 
 /// A deferred scatter whose `Stage` determines whether an index is available.
 #[primitive(ScatterPlan)]
-#[derive(Debug)]
 pub struct ScatterPlan<
     'd,
     D: Scalar,
@@ -32,12 +31,37 @@ pub struct ScatterPlan<
     _marker: PhantomData<(IndexedAxis, Payload)>,
 }
 
-#[derive(Debug)]
+impl<'d, D: Scalar, Chip: M, DstElement: M, IndexedAxis: M, Payload: M, Stage, B: Backend> std::fmt::Debug
+    for ScatterPlan<'d, D, Chip, DstElement, IndexedAxis, Payload, Stage, B>
+where
+    Stage: ScatterStage<B>,
+    Stage::IndexTensor<'d>: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScatterPlan")
+            .field("destination", &self.destination)
+            .field("payload", &self.payload)
+            .field("index", &self.index)
+            .field("prefix", &self.prefix)
+            .field("_marker", &self._marker)
+            .finish()
+    }
+}
+
 enum Destination<'d, D: Scalar, Chip: M, Element: M, B: Backend> {
     /// Written by device DMA alone, so it need not span every chip.
     View(HbmTensorViewMut<'d, D, Chip, Element, B, SomeChips>),
     /// Slice blocks from the selected entry onward, so indices cannot reach the blocks before it.
     Slice(&'d mut [HbmTensor<D, Chip, Element, B>]),
+}
+
+impl<D: Scalar, Chip: M, Element: M, B: Backend> std::fmt::Debug for Destination<'_, D, Chip, Element, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::View(view) => f.debug_tuple("View").field(view).finish(),
+            Self::Slice(blocks) => f.debug_tuple("Slice").field(blocks).finish(),
+        }
+    }
 }
 
 /// Values available at each scatter stage.
@@ -53,13 +77,23 @@ pub trait IndexedScatter<B: Backend>: ScatterStage<B> {}
 
 /// SPM positions over `Domain`, the named cluster axes followed by the index list.
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct WithPositions<IdxAxes, Domain>(PhantomData<(IdxAxes, Domain)>);
+
+impl<IdxAxes, Domain> std::fmt::Debug for WithPositions<IdxAxes, Domain> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WithPositions").field(&self.0).finish()
+    }
+}
 
 /// Byte offsets held in HBM; leading singleton tile padding peels to derive the domain.
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct WithByteOffsets<IdxChip, IdxElem>(PhantomData<(IdxChip, IdxElem)>);
+
+impl<IdxChip, IdxElem> std::fmt::Debug for WithByteOffsets<IdxChip, IdxElem> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WithByteOffsets").field(&self.0).finish()
+    }
+}
 
 impl<B: Backend> ScatterStage<B> for Begin {
     type IndexTensor<'l> = ();

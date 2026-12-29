@@ -42,7 +42,6 @@ use crate::tensor::tu::TuTensor;
 ///   many-to-one, so this second param is load-bearing, not redundant).
 ///
 /// See the module docs for where the widen and the (downstream) narrow happen.
-#[derive(Debug)]
 pub struct ContractOuterTensor<
     'l,
     const T: Tu,
@@ -65,6 +64,30 @@ pub struct ContractOuterTensor<
     pub(crate) _storage: PhantomData<Storage>,
     /// Axis typestate the stage transitions carry; `inner` is mapping-free ([`LazyContraction`]).
     pub(crate) _axes: PhantomData<(Chip, Cluster, Slice, Lane, Time, Packet)>,
+}
+
+impl<
+    'l,
+    const T: Tu,
+    D: Scalar,
+    Storage: ContractionCast<Output = D>,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    Lane: M,
+    Time: M,
+    Packet: M,
+    B: Backend,
+> std::fmt::Debug for ContractOuterTensor<'l, T, D, Storage, Chip, Cluster, Slice, Lane, Time, Packet, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContractOuterTensor")
+            .field("device", &self.device)
+            .field("inner", &self.inner)
+            .field("_storage", &self._storage)
+            .field("_axes", &self._axes)
+            .finish()
+    }
 }
 
 impl<

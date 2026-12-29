@@ -64,10 +64,20 @@ use crate::engine::vector::tensor::verify::{
 use super::vector_tensor_pair::VectorTensorPair;
 
 /// VE input after `vector_init()`, before choosing the first block.
-#[derive(Debug)]
 pub struct VectorInitTensor<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M> {
     pub(crate) device: &'l mut TuContext<{ T }>,
     pub(crate) inner: Tensor<D, VeTensorShape<Chip, Cluster, Slice, Time, Packet>>,
+}
+
+impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M> std::fmt::Debug
+    for VectorInitTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VectorInitTensor")
+            .field("device", &self.device)
+            .field("inner", &self.inner)
+            .finish()
+    }
 }
 
 impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
@@ -88,7 +98,6 @@ impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packe
 
 /// Common tensor data for VE pipeline stages, without a context reference; shared between
 /// `VectorTensor` and `VectorTensorPair` groups.
-#[derive(Debug)]
 pub struct VeTensorData<
     S: stage::Stage,
     D: VeScalar,
@@ -109,6 +118,31 @@ pub struct VeTensorData<
     pub(crate) _filter_state: PhantomData<FS>,
 }
 
+impl<
+    S: stage::Stage,
+    D: VeScalar,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    Time: M,
+    Packet: M,
+    Stash: StashState,
+    const VE_ORDER: VeOrder,
+    FS: stage::VeTensorContext,
+    const W: Way,
+> std::fmt::Debug for VeTensorData<S, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VeTensorData")
+            .field("inner", &self.inner)
+            .field("tag", &self.tag)
+            .field("ve_state", &self.ve_state)
+            .field("_stage", &self._stage)
+            .field("_filter_state", &self._filter_state)
+            .finish()
+    }
+}
+
 // ============================================================================
 // VectorTensor - Context + VeTensorData
 // ============================================================================
@@ -126,7 +160,6 @@ pub struct VeTensorData<
 /// The `W` type parameter represents the way:
 /// - `Way8`: Default 8-element flit mode. Float operations are NOT available.
 /// - `Way4`: After `vector_narrow_split` or `vector_narrow_trim`, front-4-only. Float operations are available.
-#[derive(Debug)]
 pub struct VectorTensor<
     'l,
     const T: Tu,
@@ -144,6 +177,30 @@ pub struct VectorTensor<
 > {
     pub(crate) device: &'l mut TuContext<{ T }>,
     pub(crate) data: VeTensorData<S, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>,
+}
+
+impl<
+    'l,
+    const T: Tu,
+    S: stage::Stage,
+    D: VeScalar,
+    Chip: M,
+    Cluster: M,
+    Slice: M,
+    Time: M,
+    Packet: M,
+    Stash: StashState,
+    const VE_ORDER: VeOrder,
+    FS: stage::VeTensorContext,
+    const W: Way,
+> std::fmt::Debug for VectorTensor<'l, T, S, D, Chip, Cluster, Slice, Time, Packet, Stash, VE_ORDER, FS, W>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VectorTensor")
+            .field("device", &self.device)
+            .field("data", &self.data)
+            .finish()
+    }
 }
 
 // ============================================================================

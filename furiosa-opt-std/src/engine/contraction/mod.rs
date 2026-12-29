@@ -38,7 +38,6 @@ use crate::tensor::tu::{Position, TuTensor};
 /// untouched, and [`lane::contract_lane`] (via `Backend::contraction`) finalizes it
 /// with one fused multiply-reduce, allocating zero product cells — so a wide-output GEMM never
 /// materializes the hundreds-of-MB `pre_reduce`-shaped outer product.
-#[derive(Debug, Clone)]
 pub(crate) struct LazyContraction<D: Scalar, B: Backend> {
     pub(crate) lhs: B::Storage<D>,
     pub(crate) rhs: B::Storage<D>,
@@ -49,6 +48,30 @@ pub(crate) struct LazyContraction<D: Scalar, B: Backend> {
     pub(crate) rhs_map: Mapping,
     /// The full (un-reduced) index space the fold reduces onto the Lane Folder's rebuilt `out`.
     pub(crate) pre_reduce: Mapping,
+}
+
+impl<D: Scalar, B: Backend> std::fmt::Debug for LazyContraction<D, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyContraction")
+            .field("lhs", &self.lhs)
+            .field("rhs", &self.rhs)
+            .field("lhs_map", &self.lhs_map)
+            .field("rhs_map", &self.rhs_map)
+            .field("pre_reduce", &self.pre_reduce)
+            .finish()
+    }
+}
+
+impl<D: Scalar, B: Backend> Clone for LazyContraction<D, B> {
+    fn clone(&self) -> Self {
+        Self {
+            lhs: self.lhs.clone(),
+            rhs: self.rhs.clone(),
+            lhs_map: self.lhs_map.clone(),
+            rhs_map: self.rhs_map.clone(),
+            pre_reduce: self.pre_reduce.clone(),
+        }
+    }
 }
 
 /// Number of columns in the temporal accumulator buffer, single-sourced from the published verifier crate.
@@ -74,7 +97,6 @@ impl Position for PositionContraction {}
 
 /// Intermediate tensor after the Packet Reducer (reduce-add within `Packet`),
 /// before the Time Reducer.
-#[derive(Debug)]
 pub struct ContractPacketTensor<
     'l,
     const T: Tu,
@@ -94,9 +116,20 @@ pub struct ContractPacketTensor<
     pub(crate) _axes: PhantomData<(Chip, Cluster, Slice, Lane, Time, Packet)>,
 }
 
+impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Time: M, Packet: M, B: Backend> std::fmt::Debug
+    for ContractPacketTensor<'l, T, D, Chip, Cluster, Slice, Lane, Time, Packet, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContractPacketTensor")
+            .field("device", &self.device)
+            .field("inner", &self.inner)
+            .field("_axes", &self._axes)
+            .finish()
+    }
+}
+
 /// Intermediate tensor after the Time Reducer (accumulator buffer reduce across `Time`),
 /// before the Lane Folder.
-#[derive(Debug)]
 pub struct ContractTimeTensor<
     'l,
     const T: Tu,
@@ -117,6 +150,19 @@ pub struct ContractTimeTensor<
     pub(crate) pre_reduce_time: Mapping,
     /// Axis typestate the stage transitions carry; `inner` is mapping-free.
     pub(crate) _axes: PhantomData<(Chip, Cluster, Slice, Lane, Time, Packet)>,
+}
+
+impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Time: M, Packet: M, B: Backend> std::fmt::Debug
+    for ContractTimeTensor<'l, T, D, Chip, Cluster, Slice, Lane, Time, Packet, B>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContractTimeTensor")
+            .field("device", &self.device)
+            .field("inner", &self.inner)
+            .field("pre_reduce_time", &self.pre_reduce_time)
+            .field("_axes", &self._axes)
+            .finish()
+    }
 }
 
 impl<'l, const T: Tu, D: Scalar, Chip: M, Cluster: M, Slice: M, Lane: M, Time: M, Packet: M, B: Backend>

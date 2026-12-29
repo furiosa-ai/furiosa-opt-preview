@@ -558,10 +558,35 @@ fn assert_fill(filled: Result<(), SlotDefect>) {
 /// # fn reads<S: StashState, RD: VeScalar, const W: Way, Op: StashTransition<S, RD, W>>() {}
 /// reads::<Fresh, f32, { Way::Way8 }, VeOperandBuilder<f32, Broadcast<1>, f32, WithStash, AtRf>>();
 /// ```
-#[derive(Debug, Clone)]
 pub struct VeOperandBuilder<D: VeScalar, Mapping: M, Reg: RegPayload<D, Mapping>, StashMark = NoStash, Slot = OneReg> {
     operand: BranchedOperand<Reg::Value, Reg::Port>,
     _mark: PhantomData<(D, Mapping, StashMark, Slot)>,
+}
+
+impl<D: VeScalar, Mapping: M, Reg: RegPayload<D, Mapping>, StashMark, Slot> std::fmt::Debug
+    for VeOperandBuilder<D, Mapping, Reg, StashMark, Slot>
+where
+    BranchedOperand<Reg::Value, Reg::Port>: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VeOperandBuilder")
+            .field("operand", &self.operand)
+            .field("_mark", &self._mark)
+            .finish()
+    }
+}
+
+impl<D: VeScalar, Mapping: M, Reg: RegPayload<D, Mapping>, StashMark, Slot> Clone
+    for VeOperandBuilder<D, Mapping, Reg, StashMark, Slot>
+where
+    BranchedOperand<Reg::Value, Reg::Port>: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            operand: self.operand.clone(),
+            _mark: PhantomData,
+        }
+    }
 }
 
 // The transition graph, written out. Each block is one position and holds exactly the calls that may

@@ -146,6 +146,14 @@ impl Allocator {
         }
     }
 
+    /// Bytes per chip each `kind` allocation takes a whole multiple of, and starts on one of.
+    pub fn alignment(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Dram | Kind::DramShared => DRAM_ALIGNMENT,
+            Kind::Sram => self.sram().alignment,
+        }
+    }
+
     /// Free `kind` bytes per chip now: the free spans an allocation of `kind` can take.
     pub fn usage(&self, kind: Kind) -> Usage {
         let usage = |gaps: &mut dyn Iterator<Item = Range<usize>>| {
@@ -371,6 +379,19 @@ mod tests {
                 assert!(last.addr().is_multiple_of(DRAM_ALIGNMENT));
                 drop((first, large, last));
             }
+        }
+    }
+
+    /// A one-byte buffer of every kind takes its kind's alignment, a power of two.
+    #[test]
+    fn rounds_allocations_to_the_alignment() {
+        for kind in [Kind::Dram, Kind::DramShared, Kind::Sram] {
+            let allocator = crate::test::allocator(0..16384, 16384);
+            let free = allocator.usage(kind).available;
+            let _live = allocator.alloc(kind, 1).unwrap();
+            let alignment = allocator.alignment(kind);
+            assert!(alignment.is_power_of_two(), "{kind:?}");
+            assert_eq!(free - allocator.usage(kind).available, alignment, "{kind:?}");
         }
     }
 

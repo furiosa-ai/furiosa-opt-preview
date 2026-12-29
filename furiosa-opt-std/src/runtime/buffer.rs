@@ -576,6 +576,11 @@ impl<B: Backend> Memory<'_, B> {
         B::capacity(self.device)
     }
 
+    /// Bytes per chip each allocation takes a whole multiple of, and starts on one of.
+    pub fn alignment(&self) -> usize {
+        B::alignment(self.device)
+    }
+
     /// Free bytes per chip now; the snapshot reserves nothing for a later allocation.
     pub fn usage(&self) -> Usage {
         B::usage(self.device)

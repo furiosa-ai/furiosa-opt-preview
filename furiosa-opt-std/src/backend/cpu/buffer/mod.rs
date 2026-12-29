@@ -211,17 +211,26 @@ mod tests {
         Arc::new(Allocator::new(Topology { chips: 2, pes: 8 }))
     }
 
-    /// Host memory is placed as the device's allocator places it: DRAM in whole 512-byte units,
-    /// and the span a buffer freed between two live ones leaves is not the largest free span.
+    /// A one-byte buffer takes the device memory's alignment, a power of two.
+    #[test]
+    fn rounds_allocations_to_the_alignment() {
+        let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
+        let memory = device.memory();
+        let free = memory.usage().available;
+        let _live = HbmBuffer::alloc(&device, 1).unwrap();
+        assert!(memory.alignment().is_power_of_two());
+        assert_eq!(free - memory.usage().available, memory.alignment());
+    }
+
+    /// Host memory is placed as the device's allocator places it: the span a buffer freed between
+    /// two live ones leaves is not the largest free span.
     #[test]
     fn places_memory_as_the_device_allocator() {
         let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
-        let usage = || device.memory().usage();
-        let free = usage().available;
         let [_first, second, _third] = [(); 3].map(|()| HbmBuffer::alloc(&device, 1).unwrap());
-        assert_eq!(free - usage().available, 3 * 512);
         drop(second);
-        assert_eq!(usage().available - usage().largest, 512);
+        let memory = device.memory();
+        assert_eq!(memory.usage().available - memory.usage().largest, memory.alignment());
     }
 
     /// Owners split or aliased from one buffer address and see the same host bytes.

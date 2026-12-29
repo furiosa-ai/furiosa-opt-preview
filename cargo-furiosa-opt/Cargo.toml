@@ -1,6 +1,6 @@
 [package]
 name = "cargo-furiosa-opt"
-version = "0.9.0+gbbb29186"
+version = "0.9.0+g3b48f06f"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/furiosa-ai/furiosa-opt-preview"

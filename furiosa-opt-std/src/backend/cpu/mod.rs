@@ -74,6 +74,10 @@ impl Runtime for Cpu {
         device.allocator.capacity(Kind::Dram)
     }
 
+    fn alignment(device: &Host) -> usize {
+        device.allocator.alignment(Kind::Dram)
+    }
+
     fn usage(device: &Host) -> Usage {
         device.allocator.usage(Kind::Dram)
     }

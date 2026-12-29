@@ -19,6 +19,8 @@ How entries are written:
 
 ### Added
 
+- `Memory::alignment()` is the bytes per chip each allocation takes a whole multiple of. Round a
+  buffer's size up to it to count what the buffer takes from `usage().available`.
 - A remainder counts as a factor: with `type Local = m![A % (A / 2)]`, `m![A / ({ Local })]` names
   the quotient that completes `A`, where dividing by a remainder failed to compile.
 - `runtime::IntoOutput<Target>` lets work defined outside `furiosa-opt-std` support

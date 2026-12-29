@@ -36,6 +36,10 @@ impl Runtime for Npu {
         device.device.capacity(rt::memory::Kind::Dram)
     }
 
+    fn alignment(device: &Self::Device) -> usize {
+        device.device.alignment(rt::memory::Kind::Dram)
+    }
+
     fn usage(device: &Self::Device) -> Usage {
         device.device.usage(rt::memory::Kind::Dram)
     }

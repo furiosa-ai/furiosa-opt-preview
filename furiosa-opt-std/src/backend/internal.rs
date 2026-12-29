@@ -110,6 +110,9 @@ pub trait Runtime: Sized + 'static {
     /// Bytes per chip `device` can allocate in all, live or free.
     fn capacity(device: &Self::Device) -> usize;
 
+    /// Bytes per chip each allocation on `device` takes a whole multiple of, and starts on one of.
+    fn alignment(device: &Self::Device) -> usize;
+
     /// Free bytes per chip on `device` now.
     fn usage(device: &Self::Device) -> Usage;
 

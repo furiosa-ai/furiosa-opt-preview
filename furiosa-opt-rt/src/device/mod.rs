@@ -161,6 +161,11 @@ impl Device {
         self.allocator.capacity(kind)
     }
 
+    /// Bytes per chip each `kind` allocation takes a whole multiple of, and starts on one of.
+    pub fn alignment(&self, kind: Kind) -> usize {
+        self.allocator.alignment(kind)
+    }
+
     /// Free `kind` memory per chip now, as [`Device::alloc`] of that kind can take it.
     pub fn usage(&self, kind: Kind) -> Usage {
         self.allocator.usage(kind)

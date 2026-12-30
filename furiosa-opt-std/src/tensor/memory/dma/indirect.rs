@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use crate::backend::Backend;
 use crate::backend::indirect::IndexUnit;
 use crate::context::*;
+use crate::scalar::{IndexByteOffsetScalar, IndirectIndexScalar};
 use crate::tensor::memory::*;
 use crate::tensor::*;
 
@@ -27,25 +28,31 @@ pub struct IndexTensor<T> {
 /// An index tensor that is read when the DMA using it executes.
 #[doc(hidden)]
 pub trait IndexSource<B: Backend> {
+    /// The element type of the index values.
+    type D: IndirectIndexScalar;
     /// The mapping of the index values.
     type Axes: M;
 
     /// Reads the index, from DRAM when it lives there.
-    fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<i32, Self::Axes, B>;
+    fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<Self::D, Self::Axes, B>;
 }
 
-impl<Axes: M, B: Backend> IndexSource<B> for Tensor<i32, Axes, B> {
+impl<IdxD: IndirectIndexScalar, Axes: M, B: Backend> IndexSource<B> for Tensor<IdxD, Axes, B> {
+    type D = IdxD;
     type Axes = Axes;
 
-    fn read(&self, _: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<i32, Axes, B> {
+    fn read(&self, _: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<IdxD, Axes, B> {
         self.clone()
     }
 }
 
-impl<Chip: M, Element: M, B: Backend> IndexSource<B> for DramTensorView<'_, i32, Chip, Element, B> {
+impl<IdxD: IndexByteOffsetScalar, Chip: M, Element: M, B: Backend> IndexSource<B>
+    for DramTensorView<'_, IdxD, Chip, Element, B>
+{
+    type D = IdxD;
     type Axes = Pair<Chip, Element>;
 
-    fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<i32, Pair<Chip, Element>, B> {
+    fn read(&self, dma: &DmaContext<{ Dma::Tensor }, B>) -> Tensor<IdxD, Pair<Chip, Element>, B> {
         DramTensorView::read(self, dma, |view| view.read())
     }
 }
@@ -71,10 +78,19 @@ pub(super) fn dram_index<IdxChip: M, Domain: M, T>(tensor: T) -> IndexTensor<T> 
 }
 
 /// An SPM index over `Domain`, of the kind `kind` names, for a table on `Chip`.
-pub(super) fn spm_index<Chip: M, IdxChip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M, B: Backend>(
-    index: &SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+pub(super) fn spm_index<
+    Chip: M,
+    IdxD: IndirectIndexScalar,
+    IdxChip: M,
+    IdxCluster: M,
+    IdxPe: M,
+    IdxElement: M,
+    Domain: M,
+    B: Backend,
+>(
+    index: &SpmTensor<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
     kind: SpmIndexKind,
-) -> IndexTensor<Tensor<i32, Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, B>> {
+) -> IndexTensor<Tensor<IdxD, Pair<IdxChip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, B>> {
     validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
     ensure_domain::<Domain>(IndexMapping::spm(
         kind,

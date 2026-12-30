@@ -16,6 +16,7 @@ use furiosa_opt_macro::primitive;
 use std::marker::PhantomData;
 
 use crate::backend::Backend;
+use crate::cast::ContractionCast;
 use crate::constraints;
 use crate::context::*;
 use crate::engine::{CanApplyCollect, CanApplyToTrf, CanApplyToVrf};
@@ -82,7 +83,7 @@ impl<'l, const T: Tu, P: CanApplyCollect, D: Scalar, Chip: M, Cluster: M, Slice:
 // ANCHOR_END: collect_impl
 
 // ANCHOR: collect_to_trf
-impl<'l, P: CanApplyToTrf, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
+impl<'l, P: CanApplyToTrf, D: ContractionCast, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
     TuTensor<'l, { Tu::Sub }, P, D, Chip, Cluster, Slice, Time, Packet, B>
 {
     /// Stores to the tensor register file.
@@ -100,7 +101,7 @@ impl<'l, P: CanApplyToTrf, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Pa
     }
 }
 
-impl<'l, P: CanApplyToTrf, D: Scalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
+impl<'l, P: CanApplyToTrf, D: ContractionCast, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M, B: Backend>
     TuTensor<'l, { Tu::Main }, P, D, Chip, Cluster, Slice, Time, Packet, B>
 {
     /// Stores to the tensor register file, occupying the sub context the write runs through.

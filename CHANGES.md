@@ -6,12 +6,30 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- A gather or scatter takes more index types. `by_dram_byte_offsets` and `by_spm_byte_offsets` take
+  `i32` or `u32` (`IndexByteOffsetScalar`), and `u32` offsets reach 4 GiB. `by_spm_positions` takes
+  `i8`, `u8`, `i16`, `u16`, `i32` or `u32` (`IndexPositionScalar`), and a narrower index takes that much
+  less SPM. A negative `i8` or `i16` position stops the device function; the device does not check
+  an `i32` index.
+- A device function computes with `i8`, `u8`, `i16` and `u16` values: a `DramScalar`, an SPM element, a loop
+  variable, or an index such as a tile's start.
+- `u16` and `u32` are `MaterializableScalar`: a `HostTensor` holds them, and a stream fetches and commits
+  them.
+
 ### Changed
 
 - `furiosa_opt_abi::image::MARKER_IDS` widened from `u16` (`1 << 14`) to `u32` (`1 << 16`) to cover
   the full 16-bit hardware TUC profile marker id space.
 - `GatherIndexTensor` and `ScatterIndexTensor`, the index a gather or scatter plan carries, are one
   type, `IndexTensor`.
+- `to_trf` takes only the types the Contraction Engine reads (`ContractionCast`).
+- `by_spm_positions` refuses a table whose last row starts past 4 GiB, which the device misread.
+- Signatures that took an `i32` index are generic over its type, `IdxD`: `Tensor::scatter`,
+  `IndexedBySpm`, `WithSpmIndex` and the raw value of `IndexUnit::decode` take any
+  `IndirectIndexScalar`, and `IndexedByteOffsets` and `WithByteOffsets` take an `IndexByteOffsetScalar`.
+  `IndexValueError::OffBoundary`'s `raw` is `u32`.
 
 ### Fixed
 

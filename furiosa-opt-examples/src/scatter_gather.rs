@@ -35,6 +35,14 @@ axes![
     HeadDim = 128  // inner payload axis
 ];
 
+// Axes of the narrow-index kernels.
+axes![
+    EntryRows = 16,   // rows of a 4 KiB table
+    ByteRows = 256,   // every row a `u8` names, half of them past the `i8` range
+    WordRows = 65536, // every row a `u16` names, half of them past the `i16` range
+    FullSpm = 4096    // `u8` positions that fill one PE's SPM
+];
+
 type Chip = m![1];
 type PaddedCluster = m![1 # 2];
 type BroadcastCluster = m![2];
@@ -1097,5 +1105,86 @@ pub fn scatter_shared_spm_byte_offsets(
     output
         .scatter::<m![C], m![D]>()
         .by_spm_byte_offsets::<m![K]>(&index_spm)
+        .from_dm(&mut device.tdma, data_dm);
+}
+
+/// Gathers `G` rows at `u32` byte offsets, which the DMA reads as they are.
+#[device(chip = 1)]
+pub fn gather_u32_byte_offsets(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<u32, Chip, m![G]>,
+) -> DramTensor<bf16, Chip, m![G, D]> {
+    let values_dm: DmTensor<bf16, Chip, PaddedCluster, m![G / 2], m![G % 2, D]> = table
+        .gather::<m![K], m![D]>()
+        .by_dram_byte_offsets::<m![G]>(index.view())
+        .to_dm(&mut device.tdma);
+    values_dm.to_dram(&mut device.tdma)
+}
+
+/// Gathers at 4,096 `u8` positions, which fill one PE's 4 KiB of SPM: the core reads them where they
+/// are, with no wider copy.
+#[device(chip = 1)]
+pub fn gather_u8_positions(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![ByteRows, D]>,
+    index: &DramTensor<u8, Chip, m![FullSpm]>,
+) -> DramTensor<bf16, Chip, m![FullSpm, D]> {
+    let index_dm: DmTensor<u8, Chip, BroadcastCluster, m![FullSpm / 16], m![FullSpm % 16]> =
+        index.to_dm(&mut device.tdma);
+    let index_spm: SpmTensor<u8, Chip, BroadcastCluster, m![1 # 4], m![FullSpm]> = index_dm.to_spm(&mut device.tdma);
+    let values: DmTensor<bf16, Chip, PaddedCluster, m![FullSpm / 16], m![FullSpm % 16, D]> = table
+        .gather::<m![ByteRows], m![D]>()
+        .by_spm_positions::<m![FullSpm]>(&index_spm)
+        .to_dm(&mut device.tdma);
+    values.to_dram(&mut device.tdma)
+}
+
+/// Gathers on each cluster at the `u16` positions its own SPM holds.
+#[device(chip = 1)]
+pub fn gather_u16_positions(
+    device: &mut Device,
+    table: &DramTensor<bf16, Chip, m![WordRows, D]>,
+    index: &DramTensor<u16, Chip, m![CL, G]>,
+) -> DramTensor<bf16, Chip, m![CL, G, D]> {
+    let positions: SpmTensor<u16, Chip, PlacedCluster, m![1 # 4], m![G]> = index.to_spm(&mut device.tdma);
+    let values: DmTensor<bf16, Chip, PlacedCluster, m![G / 2], m![G % 2, D]> = table
+        .gather::<m![WordRows], m![D]>()
+        .by_spm_positions::<m![CL, G]>(&positions)
+        .to_dm(&mut device.tdma);
+    values.to_dram(&mut device.tdma)
+}
+
+/// Gathers on each of two chips at the `i16` positions its own SPM holds.
+#[device(chip = 2)]
+pub fn gather_two_chips_i16_positions(
+    device: &mut Device,
+    table: &DramTensor<bf16, m![SC], m![EntryRows, D]>,
+    index: &DramTensor<i16, m![SC], m![G]>,
+) -> DramTensor<bf16, m![SC], m![G, D]> {
+    let index_dm: DmTensor<i16, m![SC], BroadcastCluster, m![G / 4 # 256], m![G % 4]> = index.to_dm(&mut device.tdma);
+    let index_spm: SpmTensor<i16, m![SC], BroadcastCluster, m![1 # 4], m![G]> = index_dm.to_spm(&mut device.tdma);
+    let values: DmTensor<bf16, m![SC], PaddedCluster, m![G / 2], m![G % 2, D]> = table
+        .gather::<m![EntryRows], m![D]>()
+        .by_spm_positions::<m![G]>(&index_spm)
+        .to_dm(&mut device.tdma);
+    values.to_dram(&mut device.tdma)
+}
+
+/// Scatters `K` rows at `i16` positions held in SPM, which the core reads one by one to scale them.
+#[device(chip = 1)]
+pub fn scatter_i16_positions(
+    device: &mut Device,
+    data: &DramTensor<bf16, Chip, m![K, D]>,
+    index: &DramTensor<i16, Chip, m![K]>,
+    output: &mut DramTensor<bf16, Chip, m![C, D]>,
+) {
+    let data_dm: DmTensor<bf16, Chip, PaddedCluster, m![K / 2], m![K % 2, D]> = data.to_dm(&mut device.tdma);
+    let index_dm: DmTensor<i16, Chip, PaddedCluster, m![1 # 256], m![K]> = index.to_dm(&mut device.tdma);
+    let index_spm: SpmTensor<i16, Chip, PaddedCluster, m![1 # 4], m![K]> = index_dm.to_spm(&mut device.tdma);
+
+    output
+        .scatter::<m![C], m![D]>()
+        .by_spm_positions::<m![K]>(&index_spm)
         .from_dm(&mut device.tdma, data_dm);
 }

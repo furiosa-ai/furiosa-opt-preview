@@ -767,6 +767,9 @@ Each row lists the operands in the order the chain takes them, starting at the D
 `by_spm_byte_offsets` takes the same value from an SPM index.
 That offset is relative to the table or destination DRAM view's base, and must be a whole multiple of the stride.
 For `[I,P]` with `bf16` elements and `P = 128`, the stride is 256 bytes, so position 3 is byte offset 768.
+A position index holds `i8`, `u8`, `i16`, `u16`, `i32`, or `u32`.
+A byte-offset index holds `i32` or `u32`.
+The DMA reads a byte offset as a `u32`, so an `i32` index must hold no negative offset.
 The DM operand is a gather's result or a scatter's updates.
 A DM PE is a PE whose slices hold the DM operand.
 An index PE is a PE whose scratchpad holds entries of an SPM index.

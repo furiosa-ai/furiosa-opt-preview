@@ -106,13 +106,3 @@ pub fn zero_bound(device: &mut Device, input: &Tensor, count: &DramScalar<i32>) 
     }
     row.to_dram(&mut device.tdma)
 }
-
-/// An index of a type a device loop does not count in.
-#[device(chip = 1, pe = 1)]
-pub fn narrow_index(device: &mut Device, input: &Tensor) -> Tensor {
-    let mut row: Row = input.to_dm(&mut device.tdma);
-    for _ in 1..4u8 {
-        increment(device, &mut row);
-    }
-    row.to_dram(&mut device.tdma)
-}

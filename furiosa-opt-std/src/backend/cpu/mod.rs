@@ -1,7 +1,7 @@
 use furiosa_mapping::*;
 
 use crate::Error;
-use crate::scalar::{MaterializableScalar, Scalar};
+use crate::scalar::{IndirectIndexScalar, MaterializableScalar, Scalar};
 use crate::storage::BufStorage;
 use crate::tensor::Tensor;
 use crate::tensor::memory::{DmAllocError, DmTensor};
@@ -325,26 +325,26 @@ impl internal::Backend for Cpu {
         BufStorage::contraction_prewidened(lhs, rhs, lhs_map, rhs_map, pre_reduce, out)
     }
 
-    fn scatter<D: Scalar, Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M>(
+    fn scatter<D: Scalar, Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         src: &Self::Storage<D>,
         dst: &mut Self::Storage<D>,
-        index: &Self::Storage<i32>,
+        index: &Self::Storage<IdxD>,
         chip: &Mapping,
         unit: IndexUnit,
     ) {
-        src.scatter::<Src, Domain, IndexedAxis, Dst, Idx>(dst, index, chip, unit);
+        src.scatter::<Src, Domain, IndexedAxis, Dst, Idx, IdxD>(dst, index, chip, unit);
     }
 
-    fn gather<D: MaterializableScalar, Src: M, IndexedAxis: M, Dst: M, Idx: M>(
+    fn gather<D: MaterializableScalar, Src: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         src: &Self::Storage<D>,
         dst: &mut Self::Storage<D>,
-        index: &Self::Storage<i32>,
+        index: &Self::Storage<IdxD>,
         domain: &Mapping,
         chip: &Mapping,
         prefix: Option<usize>,
         unit: IndexUnit,
     ) {
-        src.gather::<Src, IndexedAxis, Dst, Idx>(dst, index, domain, chip, prefix, unit);
+        src.gather::<Src, IndexedAxis, Dst, Idx, IdxD>(dst, index, domain, chip, prefix, unit);
     }
 
     fn reshape<D: Scalar, Src: M, Dst: M>(src: &Self::Storage<D>) -> Self::Storage<D> {

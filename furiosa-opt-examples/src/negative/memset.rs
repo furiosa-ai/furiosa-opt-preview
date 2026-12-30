@@ -26,8 +26,8 @@ pub fn memset_runtime_i4(device: &mut Device, input: &In<i4>) -> Out<i4> {
     relaid.to_dram(&mut device.tdma)
 }
 
-/// `bf16::from_bits` applied to bits cast from a loop counter: a `u16` exists in a device function
-/// only as a constant, so translation rejects the cast.
+/// `bf16::from_bits` applied to bits cast from a loop counter: the core computes the `u16`, but a
+/// custom scalar is built only from a constant, so translation rejects the constructor.
 #[device(chip = 1)]
 pub fn memset_runtime_bf16_bits(device: &mut Device, input: &In<bf16>) -> Out<bf16> {
     let mut dm: Dm<bf16> = input.to_dm(&mut device.tdma);

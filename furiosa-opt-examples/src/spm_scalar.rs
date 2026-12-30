@@ -401,6 +401,29 @@ pub fn scalar_cast_widths(device: &mut Device, input: &LocalLengths) -> LocalLen
     values.to_dram(&mut device.tdma)
 }
 
+/// Truncates each cluster's seed to 8 and 16 bits, loops over a `u8` and matches on a `u16`.
+#[device(chip = 1)]
+pub fn narrow_scalar_casts(device: &mut Device, input: &LocalLengths) -> LocalLengths {
+    let mut values: SpmTensor<i32, Chip, m![C], Pe0, m![P]> = input.to_spm(&mut device.tdma);
+    device.per_cluster(&mut values, |_, mut values| {
+        let seed = values.get(0u32);
+        for i in 0..4u8 {
+            values.set(0u8, values.get(0u8) + values.get(i));
+        }
+        values.set(1i8, seed as i8 as i32);
+        values.set(2u8, seed as u8 as i32);
+        values.set(3i16, seed as i16 as i32);
+        let low = seed as u16;
+        let scale = match low {
+            0x80FF => 1,
+            0x0180 => 2,
+            _ => 3,
+        };
+        values.set(0u16, values.get(0u16) + low as i32 * scale);
+    });
+    values.to_dram(&mut device.tdma)
+}
+
 /// Uses a runtime loop end read from each cluster.
 #[device(chip = 1)]
 pub fn clustered_varying_loop(device: &mut Device, lengths: &LocalLengths) -> Clustered {

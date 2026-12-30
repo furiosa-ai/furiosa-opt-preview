@@ -546,10 +546,10 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
     }
 
     /// Scatters into each physical chip's destination, skipping chip and payload padding.
-    pub(crate) fn scatter<Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M>(
+    pub(crate) fn scatter<Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         &self,
         dst: &mut BufStorage<D, B>,
-        index: &BufStorage<i32, B>,
+        index: &BufStorage<IdxD, B>,
         chip: &Mapping,
         unit: IndexUnit,
     ) {
@@ -568,10 +568,10 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
         );
     }
 
-    fn scatter_values(
+    fn scatter_values<IdxD: IndirectIndexScalar>(
         &self,
         dst: &mut BufStorage<D, B>,
-        index: &BufStorage<i32, B>,
+        index: &BufStorage<IdxD, B>,
         layout: IndirectLayout<'_>,
         unit: IndexUnit,
     ) {
@@ -629,10 +629,10 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
     }
 
     /// Gathers on each physical chip, skipping chip padding and validating the full index list.
-    pub(crate) fn gather<Src: M, IndexedAxis: M, Dst: M, Idx: M>(
+    pub(crate) fn gather<Src: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         &self,
         dst: &mut BufStorage<D, B>,
-        index: &BufStorage<i32, B>,
+        index: &BufStorage<IdxD, B>,
         domain: &Mapping,
         chip: &Mapping,
         prefix: Option<usize>,
@@ -657,10 +657,10 @@ impl<D: Scalar, B: Buf> BufStorage<D, B> {
         );
     }
 
-    fn gather_values(
+    fn gather_values<IdxD: IndirectIndexScalar>(
         &self,
         dst: &mut BufStorage<D, B>,
-        index: &BufStorage<i32, B>,
+        index: &BufStorage<IdxD, B>,
         layout: IndirectLayout<'_>,
         prefix: Option<usize>,
         unit: IndexUnit,
@@ -978,8 +978,8 @@ fn in_chip_elements(mapping: &Mapping, chip: &Mapping) -> Mapping {
 }
 
 /// Decodes all live index values per active chip, retaining physical chip numbers.
-fn axis_positions_by_chip<B: Buf>(
-    index: &BufStorage<i32, B>,
+fn axis_positions_by_chip<IdxD: IndirectIndexScalar, B: Buf>(
+    index: &BufStorage<IdxD, B>,
     mapping: &Mapping,
     chip: &Mapping,
     unit: IndexUnit,
@@ -1035,7 +1035,12 @@ fn live_cells(mapping: &Mapping) -> Vec<usize> {
 }
 
 /// Decodes one index value to its position along the indexed axis.
-fn decode_axis_position(value: i32, cell: usize, unit: IndexUnit, axis_size: usize) -> Result<usize, IndexValueError> {
+fn decode_axis_position<IdxD: IndirectIndexScalar>(
+    value: IdxD,
+    cell: usize,
+    unit: IndexUnit,
+    axis_size: usize,
+) -> Result<usize, IndexValueError> {
     let axis_position = unit.decode(value, cell)?;
     if axis_position >= axis_size {
         return Err(IndexValueError::PastEnd {
@@ -1048,8 +1053,8 @@ fn decode_axis_position(value: i32, cell: usize, unit: IndexUnit, axis_size: usi
 }
 
 /// The axis position every entry selects, for an operation that reads the whole list.
-fn all_axis_positions<B: Buf>(
-    index: &BufStorage<i32, B>,
+fn all_axis_positions<IdxD: IndirectIndexScalar, B: Buf>(
+    index: &BufStorage<IdxD, B>,
     cells: &[usize],
     unit: IndexUnit,
     axis_size: usize,
@@ -1107,6 +1112,27 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_narrow_index_is_refused() {
+        assert_eq!(
+            decode_axis_position(-1i16, 0, IndexUnit::Positions, 4),
+            Err(IndexValueError::Negative { cell: 0, raw: -1 }),
+        );
+    }
+
+    #[test]
+    fn an_unsigned_narrow_index_reads_past_its_signed_range() {
+        assert_eq!(decode_axis_position(u8::MAX, 0, IndexUnit::Positions, 256), Ok(255));
+    }
+
+    #[test]
+    fn a_u32_index_reads_past_the_i32_range() {
+        assert_eq!(
+            decode_axis_position(1u32 << 31, 0, IndexUnit::Positions, usize::MAX),
+            Ok(1 << 31)
+        );
+    }
+
+    #[test]
     fn a_padded_index_mapping_gathers_by_live_entry() {
         axes![K = 4, D = 2, G = 3];
         // Row `k` is `[10k, 10k + 1]`, so a gathered row names the position it came from.
@@ -1118,7 +1144,7 @@ mod tests {
         }
         let mut output = BufStorage::<_, Vec<u8>>::from_vec(vec![0i32; <m![G, D]>::SIZE]);
 
-        table.gather::<m![K, D], m![K], m![G, D], m![1 # 4, G]>(
+        table.gather::<m![K, D], m![K], m![G, D], m![1 # 4, G], _>(
             &mut output,
             &index,
             &<m![G]>::to_value(),

@@ -12,7 +12,7 @@ use std::ops::{Add, Div, Mul, Rem, Sub};
 /// its `from_f32`, `from_bits`, or `from_i32` constructor, and a custom float is converted by its
 /// `to_<float>` methods. A constructor's argument and a conversion's receiver must fold to a
 /// constant during translation: a literal, a `const` item, integer or `f32` arithmetic on them, or
-/// another fold of this kind. An integer-to-float `as` cast and `u8`/`u16` arithmetic do not fold.
+/// another fold of this kind. An integer-to-float `as` cast does not fold.
 /// A value known only at runtime is rejected.
 pub trait Scalar: ndarray::LinalgScalar + Debug + Clone + Copy + PartialEq + Num + Send + Sync {
     /// Bits per element on the wire and in a device image: what codegen sizes packets, DM tensors and
@@ -119,8 +119,11 @@ pub trait ScalarBytes: Scalar {
     fn from_le_bytes(bytes: &[u8]) -> Self;
 }
 
-/// A [`Scalar`] supported by general storage and output APIs.
+/// A [`Scalar`] that data memory holds: the host uploads it, and a stream fetches and commits it.
 /// Excludes contraction intermediates [`i5`]/[`i9`], which may still reside in TRF as weights.
+///
+/// An engine that computes bounds its own types, so `u8`, `u16` and `u32` move through a stream but
+/// enter none. A `DmTensor::reinterpret` to the signed type of the same width does.
 ///
 /// A real dtype satisfies the bound:
 /// ```
@@ -189,6 +192,10 @@ macro_rules! impl_runtime_scalar_identity {
 }
 
 impl_runtime_scalar_identity! {
+    i8;
+    u8;
+    i16;
+    u16;
     i32;
     u32;
     i64;
@@ -236,11 +243,71 @@ macro_rules! runtime_indices {
         }
     )* };
 }
-runtime_indices!(i32, u32, i64, u64, usize);
+runtime_indices!(i8, u8, i16, u16, i32, u32, i64, u64, usize);
+
+/// The element type of an indirect DMA's index: an [`IndexPositionScalar`] or an
+/// [`IndexByteOffsetScalar`].
+///
+/// No entry may be negative. The CPU backend refuses one. The device stops on a negative `i8` or
+/// `i16`, but takes the bits of a negative `i32` as a `u32`.
+pub trait IndirectIndexScalar: RuntimeIndex + Scalar + indirect_index_scalar_sealed::Sealed {
+    /// The entry as the DMA reads it, or the negative value a signed index holds.
+    fn entry(self) -> Result<u32, i32>;
+}
+
+mod indirect_index_scalar_sealed {
+    pub trait Sealed {}
+}
+
+macro_rules! indirect_index_scalars {
+    (unsigned: $($unsigned:ty),*; signed: $($signed:ty),*) => {
+        $(
+            impl indirect_index_scalar_sealed::Sealed for $unsigned {}
+            impl IndirectIndexScalar for $unsigned {
+                fn entry(self) -> Result<u32, i32> {
+                    Ok(self.into())
+                }
+            }
+        )*
+        $(
+            impl indirect_index_scalar_sealed::Sealed for $signed {}
+            impl IndirectIndexScalar for $signed {
+                fn entry(self) -> Result<u32, i32> {
+                    u32::try_from(self).map_err(|_| self.into())
+                }
+            }
+        )*
+    };
+}
+indirect_index_scalars!(unsigned: u8, u16, u32; signed: i8, i16, i32);
+
+/// The element type of an index that holds positions: `i8`, `u8`, `i16`, `u16`, `i32` or `u32`.
+///
+/// The core reads positions one by one to scale them, so they may be narrower than a DMA entry.
+pub trait IndexPositionScalar: IndirectIndexScalar {}
+
+impl IndexPositionScalar for i8 {}
+impl IndexPositionScalar for u8 {}
+impl IndexPositionScalar for i16 {}
+impl IndexPositionScalar for u16 {}
+impl IndexPositionScalar for i32 {}
+impl IndexPositionScalar for u32 {}
+
+/// The element type of an index that holds byte offsets: `i32` reaches 2 GiB and `u32` 4 GiB.
+///
+/// The DMA copies the offsets into its 32-bit entries without converting them.
+pub trait IndexByteOffsetScalar: IndirectIndexScalar {}
+
+impl IndexByteOffsetScalar for i32 {}
+impl IndexByteOffsetScalar for u32 {}
 
 mod runtime_scalar_sealed {
     pub trait Sealed {}
 
+    impl Sealed for i8 {}
+    impl Sealed for u8 {}
+    impl Sealed for i16 {}
+    impl Sealed for u16 {}
     impl Sealed for i32 {}
     impl Sealed for u32 {}
     impl Sealed for i64 {}
@@ -291,7 +358,9 @@ impl_materializable_scalar! {
     i8;
     u8;
     i16;
+    u16;
     i32;
+    u32;
     f8e4m3;
     f8e5m2;
     bf16;
@@ -300,7 +369,6 @@ impl_materializable_scalar! {
 
 // These runtime-only types have a byte representation but are not tensor-unit element types.
 impl_scalar_repr! {
-    u32;
     i64;
     u64;
 }

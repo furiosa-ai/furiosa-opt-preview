@@ -68,7 +68,7 @@
 //!     ├── switch                   →  SwitchTensor
 //!     └── collect                  →  CollectTensor
 //!     (the i5/i9 stream can only reach `contract_outer` after collect; it is
-//!      not MaterializableScalar, so to_trf/to_vrf/transpose/commit reject it)
+//!      not MaterializableScalar, so to_vrf/transpose/commit reject it)
 //!
 //! SwitchTensor             (PositionSwitch)
 //!     └── collect                  →  CollectTensor

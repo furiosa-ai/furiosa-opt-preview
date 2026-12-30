@@ -1,6 +1,8 @@
 //! Index units and validation for indirect gather/scatter operations.
 
-/// The unit of an indirect DMA's `i32` index values.
+use crate::scalar::IndirectIndexScalar;
+
+/// The unit of an indirect DMA's index values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexUnit {
     /// Raw positions along the indexed axis, as held in SPM.
@@ -26,7 +28,7 @@ pub enum IndexValueError {
         /// Cell of the index list holding the value.
         cell: usize,
         /// The value as the index holds it.
-        raw: i32,
+        raw: u32,
         /// Bytes one position spans.
         stride: usize,
     },
@@ -44,10 +46,13 @@ pub enum IndexValueError {
 
 impl IndexUnit {
     /// Decodes an index value into an indexed-axis position.
-    pub fn decode(self, raw: i32, cell: usize) -> Result<usize, IndexValueError> {
-        let offset = usize::try_from(raw).map_err(|_| IndexValueError::Negative { cell, raw })?;
+    pub fn decode<IdxD: IndirectIndexScalar>(self, raw: IdxD, cell: usize) -> Result<usize, IndexValueError> {
+        let raw = raw
+            .entry()
+            .map_err(|negative| IndexValueError::Negative { cell, raw: negative })?;
+        let offset = raw as usize;
         let Self::Bytes(stride) = self else { return Ok(offset) };
-        if offset % stride.get() != 0 {
+        if !offset.is_multiple_of(stride.get()) {
             return Err(IndexValueError::OffBoundary {
                 cell,
                 raw,

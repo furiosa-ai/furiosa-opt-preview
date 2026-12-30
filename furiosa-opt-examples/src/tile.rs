@@ -65,6 +65,50 @@ pub fn tile_runtime_i64(
     input.tile::<m![B], 1, m![A, 1 # 32]>(index).to_dram(&mut device.tdma)
 }
 
+/// Copies a column selected by a runtime `i8` index.
+#[device(chip = 1)]
+pub fn tile_runtime_i8(
+    device: &mut Device,
+    input: DramTensorView<'_, i8, m![1], m![A, B]>,
+    index: &DramScalar<i8>,
+) -> DramTensor<i8, m![1], m![A]> {
+    let index = index.to_spm(&mut device.tdma);
+    input.tile::<m![B], 1, m![A, 1 # 32]>(index).to_dram(&mut device.tdma)
+}
+
+/// Copies a column selected by a runtime `i16` index.
+#[device(chip = 1)]
+pub fn tile_runtime_i16(
+    device: &mut Device,
+    input: DramTensorView<'_, i8, m![1], m![A, B]>,
+    index: &DramScalar<i16>,
+) -> DramTensor<i8, m![1], m![A]> {
+    let index = index.to_spm(&mut device.tdma);
+    input.tile::<m![B], 1, m![A, 1 # 32]>(index).to_dram(&mut device.tdma)
+}
+
+/// Copies a column selected by a runtime `u16` index.
+#[device(chip = 1)]
+pub fn tile_runtime_u16(
+    device: &mut Device,
+    input: DramTensorView<'_, i8, m![1], m![A, B]>,
+    index: &DramScalar<u16>,
+) -> DramTensor<i8, m![1], m![A]> {
+    let index = index.to_spm(&mut device.tdma);
+    input.tile::<m![B], 1, m![A, 1 # 32]>(index).to_dram(&mut device.tdma)
+}
+
+/// Copies a row selected by a runtime `u8` index, which reaches rows past the `i8` range.
+#[device(chip = 1)]
+pub fn tile_runtime_u8(
+    device: &mut Device,
+    input: DramTensorView<'_, i8, m![1], m![A, B]>,
+    index: &DramScalar<u8>,
+) -> DramTensor<i8, m![1], m![B]> {
+    let index = index.to_spm(&mut device.tdma);
+    input.tile::<m![A], 1, m![1 # 512, B]>(index).to_dram(&mut device.tdma)
+}
+
 /// Exercises computed tile offsets.
 #[device(chip = 1)]
 pub fn tile_computed_offset(

@@ -10,7 +10,9 @@
 //! assert (cache[K:] == 0).all()
 //! ```
 
-use furiosa_opt_examples::scatter_gather::scatter_minimal;
+use furiosa_opt_examples::scatter_gather::{
+    self, ByteRows, C, CL, D, FullSpm, G, K, WordRows, gather_u16_positions, scatter_i16_positions, scatter_minimal,
+};
 use furiosa_opt_std::prelude::*;
 
 #[tokio::test]
@@ -93,4 +95,117 @@ async fn test_gather_into_view() -> eyre::Result<()> {
         expected
     );
     Ok(())
+}
+
+/// Bytes of one row of `D` cells.
+const ROW_BYTES: usize = D::SIZE * std::mem::size_of::<bf16>();
+
+/// The row entry `i` names. `i / 32` tells apart the 32-entry descriptors, whose rows would repeat.
+fn scrambled_row(i: usize, rows: usize) -> usize {
+    (37 * i + 5 + i / 32) % rows
+}
+
+/// Runs `$kernel` on a table whose row `r` holds the number `r`, and checks that entry `g` gathers
+/// `scrambled_row(g)`. An entry holds that row times `$row_step`.
+macro_rules! gather_rows_in {
+    ($kernel:ident, $Rows:ty, $row_step:expr, $Domain:ty, $Idx:ty) => {
+        async {
+            let mut device = Device::new(scatter_gather::$kernel.topology())?;
+            let table: DramTensor<bf16, m![1], m![$Rows, D]> = HostTensor::<bf16, m![$Rows, D]>::from_vec(
+                (0..<$Rows>::SIZE).flat_map(numbered_row).collect::<Vec<_>>(),
+            )
+            .to_dram(&mut device.pdma)
+            .await?;
+            let row = |g: usize| scrambled_row(g, <$Rows>::SIZE);
+            let index: DramTensor<$Idx, m![1], m![$Domain]> = HostTensor::<$Idx, m![$Domain]>::from_vec(
+                (0..<$Domain>::SIZE)
+                    .map(|g| <$Idx>::try_from(row(g) * $row_step).unwrap())
+                    .collect::<Vec<_>>(),
+            )
+            .to_dram(&mut device.pdma)
+            .await?;
+
+            let output = launch(scatter_gather::$kernel, (&mut device, &table, &index)).await?;
+
+            let expected = (0..<$Domain>::SIZE)
+                .flat_map(|g| numbered_row(row(g)))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                output.to_host::<m![$Domain, D]>(&mut device.pdma).await?.into_vec(),
+                expected
+            );
+            eyre::Ok(())
+        }
+    };
+}
+
+#[tokio::test]
+async fn test_gather_u32_byte_offsets() -> eyre::Result<()> {
+    gather_rows_in!(gather_u32_byte_offsets, K, ROW_BYTES, G, u32).await
+}
+
+#[tokio::test]
+async fn test_gather_u8_positions() -> eyre::Result<()> {
+    gather_rows_in!(gather_u8_positions, ByteRows, 1, FullSpm, u8).await
+}
+
+/// The last positions pass the `i16` range.
+#[tokio::test]
+async fn test_gather_u16_positions() -> eyre::Result<()> {
+    let mut device = Device::new(gather_u16_positions.topology())?;
+    let table: DramTensor<bf16, m![1], m![WordRows, D]> =
+        HostTensor::<bf16, m![WordRows, D]>::from_vec((0..WordRows::SIZE).flat_map(numbered_row).collect::<Vec<_>>())
+            .to_dram(&mut device.pdma)
+            .await?;
+    let rows = (0..<m![CL, G]>::SIZE)
+        .map(|g| scrambled_row(g, WordRows::SIZE))
+        .collect::<Vec<_>>();
+    let index: DramTensor<u16, m![1], m![CL, G]> =
+        HostTensor::<u16, m![CL, G]>::from_vec(rows.iter().map(|&row| u16::try_from(row).unwrap()).collect::<Vec<_>>())
+            .to_dram(&mut device.pdma)
+            .await?;
+
+    let output = launch(gather_u16_positions, (&mut device, &table, &index)).await?;
+
+    let expected = rows.iter().copied().flat_map(numbered_row).collect::<Vec<_>>();
+    assert_eq!(
+        output.to_host::<m![CL, G, D]>(&mut device.pdma).await?.into_vec(),
+        expected
+    );
+    Ok(())
+}
+
+/// Row `k` of the data, numbered from 1, lands on row `(37 * k + 5) % C`, and the rest stay zero. No
+/// two rows share a target, as 37 is coprime with `C`.
+#[tokio::test]
+async fn test_scatter_i16_positions() -> eyre::Result<()> {
+    let mut device = Device::new(scatter_i16_positions.topology())?;
+    let data: DramTensor<bf16, m![1], m![K, D]> =
+        HostTensor::<bf16, m![K, D]>::from_vec((1..=K::SIZE).flat_map(numbered_row).collect::<Vec<_>>())
+            .to_dram(&mut device.pdma)
+            .await?;
+    let row = |k: usize| (37 * k + 5) % C::SIZE;
+    let index: DramTensor<i16, m![1], m![K]> =
+        HostTensor::<i16, m![K]>::from_vec((0..K::SIZE).map(|k| i16::try_from(row(k)).unwrap()).collect::<Vec<_>>())
+            .to_dram(&mut device.pdma)
+            .await?;
+    let mut output: DramTensor<bf16, m![1], m![C, D]> =
+        HostTensor::<bf16, m![C, D]>::zero().to_dram(&mut device.pdma).await?;
+
+    launch(scatter_i16_positions, (&mut device, &data, &index, &mut output)).await?;
+
+    let mut expected = vec![bf16::from_f32(0.0); <m![C, D]>::SIZE];
+    for k in 0..K::SIZE {
+        for (column, cell) in numbered_row(k + 1).enumerate() {
+            expected[row(k) * D::SIZE + column] = cell;
+        }
+    }
+    assert_eq!(output.to_host::<m![C, D]>(&mut device.pdma).await?.into_vec(), expected);
+    Ok(())
+}
+
+/// The `D` cells of a row numbered `n`: `n / 256` in even columns and `n % 256` in odd ones, so every
+/// number below 65,536 reads back distinct and exact in bf16.
+fn numbered_row(n: usize) -> impl Iterator<Item = bf16> {
+    (0..D::SIZE).map(move |column| bf16::from_f32(if column % 2 == 0 { n / 256 } else { n % 256 } as f32))
 }

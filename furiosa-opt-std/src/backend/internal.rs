@@ -14,7 +14,7 @@ use crate::runtime::{
     DeviceOutput, DeviceSend, DramBufferSlice, DramBufferSliceMut, HostBuffer, HostBufferSlice, HostBufferSliceMut,
     Kind, Launched, Placement, Submitted, Topology, Usage,
 };
-use crate::scalar::{MaterializableScalar, Scalar};
+use crate::scalar::{IndirectIndexScalar, MaterializableScalar, Scalar};
 use crate::tensor::memory::{DmAllocError, DmTensor};
 
 /// A backend's device memory: `size()` bytes at the same address on each of `chips()` chips.
@@ -290,21 +290,21 @@ pub trait Backend: Runtime {
         out: &Mapping,
     ) -> Self::Storage<D>;
 
-    /// Scatters `src` into `dst` at positions read from the same-backend `i32` index tensor.
-    fn scatter<D: Scalar, Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M>(
+    /// Scatters `src` into `dst` at positions read from the same-backend index tensor.
+    fn scatter<D: Scalar, Src: M, Domain: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         src: &Self::Storage<D>,
         dst: &mut Self::Storage<D>,
-        index: &Self::Storage<i32>,
+        index: &Self::Storage<IdxD>,
         chip: &Mapping,
         unit: IndexUnit,
     );
 
     /// Gathers from `src` along `IndexedAxis`, validating every index entry.
     /// `prefix` limits output entries per chip; `None` gathers the whole list.
-    fn gather<D: MaterializableScalar, Src: M, IndexedAxis: M, Dst: M, Idx: M>(
+    fn gather<D: MaterializableScalar, Src: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         src: &Self::Storage<D>,
         dst: &mut Self::Storage<D>,
-        index: &Self::Storage<i32>,
+        index: &Self::Storage<IdxD>,
         domain: &Mapping,
         chip: &Mapping,
         prefix: Option<usize>,

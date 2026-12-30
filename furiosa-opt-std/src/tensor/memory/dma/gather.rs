@@ -29,6 +29,9 @@
 //!     └── to_dm_view                      →  writes an existing DmTensorViewMut
 //! ```
 //!
+//! Byte offsets are an [`IndexByteOffsetScalar`], which the DMA reads without conversion. Positions
+//! are an [`IndexPositionScalar`], since the core reads them one by one to scale them.
+//!
 //! An index is supplied once: `AwaitingIndex` is the only stage the `by_*` steps apply to, and nothing returns to them. `sparse_prefix` takes a runtime length, and only the
 //! byte-offset stage carries it, so an SPM index always gathers its whole domain. Its `to_dm` is
 //! written over any indexed stage, but `Prefixed<IndexedBySpm>` has no producer.
@@ -104,13 +107,13 @@ mod sealed {
 /// Byte offsets held in DRAM have been supplied; the index's own mapping is the domain.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct IndexedByteOffsets<Chip: M, Domain: M>(PhantomData<(Chip, Domain)>);
+pub struct IndexedByteOffsets<IdxD: IndexByteOffsetScalar, Chip: M, Domain: M>(PhantomData<(IdxD, Chip, Domain)>);
 
 /// An SPM index over `Domain` (see `IndexMapping::domain`), holding positions or byte offsets.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct IndexedBySpm<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M>(
-    PhantomData<(Chip, IdxCluster, IdxPe, IdxElement, Domain)>,
+pub struct IndexedBySpm<IdxD: IndirectIndexScalar, Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M>(
+    PhantomData<(IdxD, Chip, IdxCluster, IdxPe, IdxElement, Domain)>,
 );
 
 /// Runs a runtime-valid prefix of the index positions.
@@ -119,9 +122,9 @@ pub struct IndexedBySpm<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain:
 pub struct Prefixed<Stage>(PhantomData<Stage>);
 
 impl sealed::Sealed for AwaitingIndex {}
-impl<Chip: M, Domain: M> sealed::Sealed for IndexedByteOffsets<Chip, Domain> {}
-impl<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M> sealed::Sealed
-    for IndexedBySpm<Chip, IdxCluster, IdxPe, IdxElement, Domain>
+impl<IdxD: IndexByteOffsetScalar, Chip: M, Domain: M> sealed::Sealed for IndexedByteOffsets<IdxD, Chip, Domain> {}
+impl<IdxD: IndirectIndexScalar, Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M> sealed::Sealed
+    for IndexedBySpm<IdxD, Chip, IdxCluster, IdxPe, IdxElement, Domain>
 {
 }
 impl<Stage> sealed::Sealed for Prefixed<Stage> {}
@@ -131,15 +134,17 @@ impl<B: Backend> GatherStage<B> for AwaitingIndex {
     type Prefix = ();
 }
 
-impl<Chip: M, Domain: M, B: Backend> GatherStage<B> for IndexedByteOffsets<Chip, Domain> {
-    type Index<'l> = IndexTensor<DramTensorView<'l, i32, Chip, Domain, B>>;
+impl<IdxD: IndexByteOffsetScalar, Chip: M, Domain: M, B: Backend> GatherStage<B>
+    for IndexedByteOffsets<IdxD, Chip, Domain>
+{
+    type Index<'l> = IndexTensor<DramTensorView<'l, IdxD, Chip, Domain, B>>;
     type Prefix = ();
 }
 
-impl<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M, B: Backend> GatherStage<B>
-    for IndexedBySpm<Chip, IdxCluster, IdxPe, IdxElement, Domain>
+impl<IdxD: IndirectIndexScalar, Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M, B: Backend> GatherStage<B>
+    for IndexedBySpm<IdxD, Chip, IdxCluster, IdxPe, IdxElement, Domain>
 {
-    type Index<'l> = IndexTensor<Tensor<i32, Pair<Chip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, B>>;
+    type Index<'l> = IndexTensor<Tensor<IdxD, Pair<Chip, Pair<IdxCluster, Pair<IdxPe, IdxElement>>>, B>>;
     type Prefix = ();
 }
 
@@ -148,7 +153,9 @@ impl<Stage: GatherStage<B>, B: Backend> GatherStage<B> for Prefixed<Stage> {
     type Prefix = RuntimePrefix;
 }
 
-impl<Chip: M, Domain: M, B: Backend> IndexedStage<B> for IndexedByteOffsets<Chip, Domain> {
+impl<IdxD: IndexByteOffsetScalar, Chip: M, Domain: M, B: Backend> IndexedStage<B>
+    for IndexedByteOffsets<IdxD, Chip, Domain>
+{
     type Domain = Domain;
 
     fn validate_output(kind: IndexKind, table_chip: &Mapping, payload: &Mapping, output: &DmMapping) {
@@ -159,8 +166,8 @@ impl<Chip: M, Domain: M, B: Backend> IndexedStage<B> for IndexedByteOffsets<Chip
     }
 }
 
-impl<Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M, B: Backend> IndexedStage<B>
-    for IndexedBySpm<Chip, IdxCluster, IdxPe, IdxElement, Domain>
+impl<IdxD: IndirectIndexScalar, Chip: M, IdxCluster: M, IdxPe: M, IdxElement: M, Domain: M, B: Backend> IndexedStage<B>
+    for IndexedBySpm<IdxD, Chip, IdxCluster, IdxPe, IdxElement, Domain>
 {
     type Domain = Domain;
 
@@ -198,27 +205,41 @@ impl<D: Scalar, Chip: M, TableAxes: M, B: Backend> DramTensor<D, Chip, TableAxes
 
 /// Adds a byte-offset index held in DRAM to a gather plan.
 #[doc(hidden)]
-pub trait GatherDramByteOffsets<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, B: Backend> {
+pub trait GatherDramByteOffsets<
+    'l,
+    D: Scalar,
+    Chip: M,
+    TableAxes: M,
+    IndexedAxis: M,
+    IdxD: IndexByteOffsetScalar,
+    IdxChip: M,
+    B: Backend,
+>
+{
     /// Supplies byte offsets into the table, with `Domain` inferred from the index mapping. The
     /// index is a view, a tile of an index tensor included.
+    ///
+    /// The index holds `i32` or `u32`, and the DMA reads each offset as a `u32`, up to 4 GiB. An
+    /// `i32` offset must not be negative: the device does not check, and reads it as 2 GiB or more.
+    /// `by_spm_positions` takes narrower integers.
     ///
     /// The index chip axis must match the table's chip axis or broadcast across it.
     #[furiosa_opt::primitive = "GatherPlan::by_dram_byte_offsets"]
     fn by_dram_byte_offsets<Domain: M>(
         self,
-        index: DramTensorView<'l, i32, IdxChip, Domain, B>,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B>;
+        index: DramTensorView<'l, IdxD, IdxChip, Domain, B>,
+    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxD, IdxChip, Domain>, B>;
 }
 
-impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, B: Backend>
-    GatherDramByteOffsets<'l, D, Chip, TableAxes, IndexedAxis, IdxChip, B>
+impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxD: IndexByteOffsetScalar, IdxChip: M, B: Backend>
+    GatherDramByteOffsets<'l, D, Chip, TableAxes, IndexedAxis, IdxD, IdxChip, B>
     for GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, AwaitingIndex, B>
 {
     #[furiosa_opt::primitive = "GatherPlan::by_dram_byte_offsets"]
     fn by_dram_byte_offsets<Domain: M>(
         self,
-        index: DramTensorView<'l, i32, IdxChip, Domain, B>,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B> {
+        index: DramTensorView<'l, IdxD, IdxChip, Domain, B>,
+    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxD, IdxChip, Domain>, B> {
         validate_index_chip(&IdxChip::to_value(), &Chip::to_value()).unwrap_or_else(|error| panic!("{error}"));
         GatherPlan {
             table: self.table,
@@ -238,6 +259,7 @@ pub trait GatherSpmByteOffsets<
     Chip: M,
     TableAxes: M,
     IndexedAxis: M,
+    IdxD: IndexByteOffsetScalar,
     IdxChip: M,
     IdxCluster: M,
     IdxPe: M,
@@ -248,12 +270,24 @@ pub trait GatherSpmByteOffsets<
     /// Supplies byte offsets into the table over `Domain`: the named cluster and PE axes followed
     /// by the list.
     ///
+    /// The index holds `i32` or `u32`, and the DMA reads each offset as a `u32`, up to 4 GiB. An
+    /// `i32` offset must not be negative: the device does not check, and reads it as 2 GiB or more.
+    /// `by_spm_positions` takes narrower integers.
+    ///
     /// The compiler splits larger lists into DMA rounds for each PE.
     #[furiosa_opt::primitive = "GatherPlan::by_spm_byte_offsets"]
     fn by_spm_byte_offsets<Domain: M>(
         self,
-        index: &'l SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedBySpm<IdxChip, IdxCluster, IdxPe, IdxElement, Domain>, B>;
+        index: &'l SpmTensor<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    ) -> GatherPlan<
+        'l,
+        D,
+        Chip,
+        TableAxes,
+        IndexedAxis,
+        IndexedBySpm<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, Domain>,
+        B,
+    >;
 }
 
 impl<
@@ -262,23 +296,31 @@ impl<
     Chip: M,
     TableAxes: M,
     IndexedAxis: M,
+    IdxD: IndexByteOffsetScalar,
     IdxChip: M,
     IdxCluster: M,
     IdxPe: M,
     IdxElement: M,
     B: Backend,
-> GatherSpmByteOffsets<'l, D, Chip, TableAxes, IndexedAxis, IdxChip, IdxCluster, IdxPe, IdxElement, B>
+> GatherSpmByteOffsets<'l, D, Chip, TableAxes, IndexedAxis, IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>
     for GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, AwaitingIndex, B>
 {
     #[furiosa_opt::primitive = "GatherPlan::by_spm_byte_offsets"]
     fn by_spm_byte_offsets<Domain: M>(
         self,
-        index: &'l SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedBySpm<IdxChip, IdxCluster, IdxPe, IdxElement, Domain>, B>
-    {
+        index: &'l SpmTensor<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    ) -> GatherPlan<
+        'l,
+        D,
+        Chip,
+        TableAxes,
+        IndexedAxis,
+        IndexedBySpm<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, Domain>,
+        B,
+    > {
         GatherPlan {
             table: self.table,
-            index: spm_index::<Chip, _, _, _, _, Domain, _>(index, SpmIndexKind::ByteOffsets),
+            index: spm_index::<Chip, _, _, _, _, _, Domain, _>(index, SpmIndexKind::ByteOffsets),
             payload: self.payload,
             prefix: (),
             _marker: PhantomData,
@@ -294,6 +336,7 @@ pub trait GatherSpmPositions<
     Chip: M,
     TableAxes: M,
     IndexedAxis: M,
+    IdxD: IndexPositionScalar,
     IdxChip: M,
     IdxCluster: M,
     IdxPe: M,
@@ -303,11 +346,24 @@ pub trait GatherSpmPositions<
 {
     /// Supplies unscaled positions over `Domain`: the named cluster axes followed by the list.
     /// A cluster placement holding one copy, broadcast or padded, does not join `Domain`.
+    ///
+    /// The index holds `i8`, `u8`, `i16`, `u16`, `i32` or `u32`, at that type's size in SPM. An `i8`
+    /// names 128 rows, a `u8` 256, an `i16` 32,768 and a `u16` 65,536, and the rows must start
+    /// within 4 GiB. No position may be negative: the device checks every `i8` or `i16` entry and
+    /// stops on a negative one, but does not check an `i32`.
     #[furiosa_opt::primitive = "GatherPlan::by_spm_positions"]
     fn by_spm_positions<Domain: M>(
         self,
-        index: &'l SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedBySpm<IdxChip, IdxCluster, IdxPe, IdxElement, Domain>, B>;
+        index: &'l SpmTensor<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    ) -> GatherPlan<
+        'l,
+        D,
+        Chip,
+        TableAxes,
+        IndexedAxis,
+        IndexedBySpm<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, Domain>,
+        B,
+    >;
 }
 
 impl<
@@ -316,24 +372,32 @@ impl<
     Chip: M,
     TableAxes: M,
     IndexedAxis: M,
+    IdxD: IndexPositionScalar,
     IdxChip: M,
     IdxCluster: M,
     IdxPe: M,
     IdxElement: M,
     B: Backend,
-> GatherSpmPositions<'l, D, Chip, TableAxes, IndexedAxis, IdxChip, IdxCluster, IdxPe, IdxElement, B>
+> GatherSpmPositions<'l, D, Chip, TableAxes, IndexedAxis, IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>
     for GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, AwaitingIndex, B>
 {
     #[furiosa_opt::primitive = "GatherPlan::by_spm_positions"]
     fn by_spm_positions<Domain: M>(
         self,
-        index: &'l SpmTensor<i32, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedBySpm<IdxChip, IdxCluster, IdxPe, IdxElement, Domain>, B>
-    {
+        index: &'l SpmTensor<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, B>,
+    ) -> GatherPlan<
+        'l,
+        D,
+        Chip,
+        TableAxes,
+        IndexedAxis,
+        IndexedBySpm<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, Domain>,
+        B,
+    > {
         GatherPlan {
             table: self.table,
             payload: self.payload,
-            index: spm_index::<Chip, _, _, _, _, Domain, _>(index, SpmIndexKind::Positions),
+            index: spm_index::<Chip, _, _, _, _, _, Domain, _>(index, SpmIndexKind::Positions),
             prefix: (),
             _marker: PhantomData,
         }
@@ -365,7 +429,7 @@ where
         // Supplying the index checked that it carries `Domain`.
         let domain = Stage::Domain::to_value().normalize();
         let mut output = DmTensor::from_parts(Tensor::zeroed());
-        self.table.read(dma).gather::<IndexedAxis, _, _>(
+        self.table.read(dma).gather::<IndexedAxis, _, _, _>(
             &mut output.inner,
             &self.index.tensor.read(dma),
             &domain,
@@ -379,8 +443,17 @@ where
 
 // Separate inherent impls avoid overlap with prefixed plans; primitive attributes cannot be shared
 // through `macro_rules!`.
-impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, Domain: M, B: Backend>
-    GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxChip, Domain>, B>
+impl<
+    'l,
+    D: Scalar,
+    Chip: M,
+    TableAxes: M,
+    IndexedAxis: M,
+    IdxD: IndexByteOffsetScalar,
+    IdxChip: M,
+    Domain: M,
+    B: Backend,
+> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedByteOffsets<IdxD, IdxChip, Domain>, B>
 {
     /// Materializes the gather in the requested data-memory shape.
     #[primitive(GatherPlan::to_dm)]
@@ -412,7 +485,7 @@ impl<'l, D: Scalar, Chip: M, TableAxes: M, IndexedAxis: M, IdxChip: M, Domain: M
     pub fn sparse_prefix(
         self,
         valid_length: i32,
-    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, Prefixed<IndexedByteOffsets<IdxChip, Domain>>, B> {
+    ) -> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, Prefixed<IndexedByteOffsets<IdxD, IdxChip, Domain>>, B> {
         GatherPlan {
             table: self.table,
             payload: self.payload,
@@ -429,13 +502,23 @@ impl<
     Chip: M,
     TableAxes: M,
     IndexedAxis: M,
+    IdxD: IndirectIndexScalar,
     IdxChip: M,
     IdxCluster: M,
     IdxPe: M,
     IdxElement: M,
     Domain: M,
     B: Backend,
-> GatherPlan<'l, D, Chip, TableAxes, IndexedAxis, IndexedBySpm<IdxChip, IdxCluster, IdxPe, IdxElement, Domain>, B>
+>
+    GatherPlan<
+        'l,
+        D,
+        Chip,
+        TableAxes,
+        IndexedAxis,
+        IndexedBySpm<IdxD, IdxChip, IdxCluster, IdxPe, IdxElement, Domain>,
+        B,
+    >
 {
     /// Materializes the gather in the requested data-memory shape.
     #[primitive(GatherPlan::to_dm)]

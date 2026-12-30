@@ -306,23 +306,29 @@ impl<D: Scalar, Mapping: M, B: Backend> Tensor<D, Mapping, B> {
         dst
     }
 
-    /// Scatter elements from self into dst at positions given by index tensor. Delegates to
-    /// `Backend::scatter`.
-    pub fn scatter<Domain: M, IndexedAxis: M, Dst: M, Idx: M>(
+    /// Scatter elements from self into dst at positions given by index tensor, of `i8`, `u8`, `i16`,
+    /// `u16`, `i32` or `u32`. Delegates to `Backend::scatter`.
+    pub fn scatter<Domain: M, IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         &self,
         dst: &mut Tensor<D, Dst, B>,
-        index: &Tensor<i32, Idx, B>,
+        index: &Tensor<IdxD, Idx, B>,
         chip: &::furiosa_mapping::Mapping,
         unit: IndexUnit,
     ) {
-        B::scatter::<D, Mapping, Domain, IndexedAxis, Dst, Idx>(&self.inner, &mut dst.inner, &index.inner, chip, unit);
+        B::scatter::<D, Mapping, Domain, IndexedAxis, Dst, Idx, IdxD>(
+            &self.inner,
+            &mut dst.inner,
+            &index.inner,
+            chip,
+            unit,
+        );
     }
 
     /// Gathers all entries or a requested prefix on each chip.
-    pub(crate) fn gather<IndexedAxis: M, Dst: M, Idx: M>(
+    pub(crate) fn gather<IndexedAxis: M, Dst: M, Idx: M, IdxD: IndirectIndexScalar>(
         &self,
         dst: &mut Tensor<D, Dst, B>,
-        index: &Tensor<i32, Idx, B>,
+        index: &Tensor<IdxD, Idx, B>,
         domain: &::furiosa_mapping::Mapping,
         chip: &::furiosa_mapping::Mapping,
         prefix: Option<usize>,
@@ -330,7 +336,7 @@ impl<D: Scalar, Mapping: M, B: Backend> Tensor<D, Mapping, B> {
     ) where
         D: MaterializableScalar,
     {
-        B::gather::<D, Mapping, IndexedAxis, Dst, Idx>(
+        B::gather::<D, Mapping, IndexedAxis, Dst, Idx, IdxD>(
             &self.inner,
             &mut dst.inner,
             &index.inner,
@@ -392,7 +398,7 @@ mod tests {
         let index = Tensor::<i32, m![K], Cpu>::from_vec(vec![0, 2, 1, 0]);
         let mut output = Tensor::<i32, m![K, V], Cpu>::zeroed();
         let domain = <m![K]>::to_value();
-        table.gather::<m![W], _, _>(
+        table.gather::<m![W], _, _, _>(
             &mut output,
             &index,
             &domain,
@@ -575,7 +581,7 @@ mod tests {
         let table = Tensor::<i32, m![W, V], Cpu>::from_vec(vec![10, 11, 20, 21, 30, 31]);
         let index = Tensor::<i32, m![K], Cpu>::from_vec(vec![0, 16, 8, 0]);
         let mut output = Tensor::<i32, m![K, V], Cpu>::zeroed();
-        table.gather::<m![W], _, _>(
+        table.gather::<m![W], _, _, _>(
             &mut output,
             &index,
             &<m![K]>::to_value(),
@@ -604,7 +610,7 @@ mod tests {
             (usize::MAX, vec![10, 11, 30, 31, 20, 21, 10, 11]),
         ] {
             let mut output = Tensor::<i32, m![K, V], Cpu>::from_vec(vec![-1; 8]);
-            table.gather::<m![W], _, _>(
+            table.gather::<m![W], _, _, _>(
                 &mut output,
                 &index,
                 &<m![K]>::to_value(),
@@ -629,7 +635,7 @@ mod tests {
         let index = Tensor::<i32, m![K], Cpu>::from_vec(vec![2, 0, 1]);
         let mut output = Tensor::<i32, m![A, W, V], Cpu>::zeroed();
 
-        source.scatter::<m![K], m![W], _, _>(&mut output, &index, &<m![1]>::to_value(), IndexUnit::Positions);
+        source.scatter::<m![K], m![W], _, _, _>(&mut output, &index, &<m![1]>::to_value(), IndexUnit::Positions);
 
         let mut expected = vec![0; <m![A, W, V]>::SIZE];
         for a in 0..A::SIZE {
@@ -651,7 +657,7 @@ mod tests {
         let source = Tensor::<i32, m![K, V], Cpu>::from_vec(vec![10, 11, 20, 21, 30, 31]);
         let index = Tensor::<i32, m![K], Cpu>::from_vec(vec![2, 0, 1]);
         let mut output = Tensor::<i32, m![W, V], Cpu>::zeroed();
-        source.scatter::<m![K], m![W], _, _>(&mut output, &index, &<m![1]>::to_value(), IndexUnit::Positions);
+        source.scatter::<m![K], m![W], _, _, _>(&mut output, &index, &<m![1]>::to_value(), IndexUnit::Positions);
 
         // row k of source lands at row index[k]: 0→W2, 1→W0, 2→W1.
         assert_eq!(output.into_vec(), vec![20, 21, 30, 31, 10, 11]);

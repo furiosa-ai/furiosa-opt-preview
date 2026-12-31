@@ -341,6 +341,11 @@ fn expand_device(attr: &str, item: Item) -> TokenStream2 {
     let (key_attribute, key) = key::expansion(generics, &hidden);
 
     let path = quote!(concat!(module_path!(), "::", #name_str));
+    let body_closure = quote! {
+        furiosa_opt_std::__device_body!(
+            |#context, (#(#arg_names,)*)| self::#hidden(#(#param_names),*)
+        )
+    };
 
     // A registry entry per instantiation, the fn's path and its key (`key::expansion`); `load`
     // returns a kernel whose type keeps the arguments that selected it.
@@ -361,7 +366,7 @@ fn expand_device(attr: &str, item: Item) -> TokenStream2 {
                         ::core::result::Result::Ok(__furiosa_opt_kernel),
                         (#(#arg_names,)*),
                         __furiosa_opt_returns,
-                        |#context, (#(#arg_names,)*)| self::#hidden(#(#param_names),*),
+                        #body_closure,
                     )
                 }
             }
@@ -444,7 +449,7 @@ fn expand_device(attr: &str, item: Item) -> TokenStream2 {
                     __furiosa_opt_kernel,
                     (#(#arg_names,)*),
                     __furiosa_opt_returns,
-                    |#context, (#(#arg_names,)*)| self::#hidden(#(#param_names),*),
+                    #body_closure,
                 )
             }
         }

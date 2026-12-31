@@ -29,6 +29,28 @@ mod tensor;
 pub mod backend;
 pub mod runtime;
 
+/// Expands to the device function's Rust body on the host backend, and to an unreachable stub on
+/// the NPU backend so host monomorphization never lowers device bodies through LLVM.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(backend = "npu")]
+macro_rules! __device_body {
+    ($body:expr) => {
+        |_: &mut $crate::Device, _| ::core::unreachable!("the NPU backend runs the compiled kernel, not the Rust body")
+    };
+}
+
+/// Expands to the device function's Rust body on the host backend, and to an unreachable stub on
+/// the NPU backend so host monomorphization never lowers device bodies through LLVM.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(backend = "npu"))]
+macro_rules! __device_body {
+    ($body:expr) => {
+        $body
+    };
+}
+
 /// Internal APIs used by generated code.
 #[doc(hidden)]
 pub mod __private {

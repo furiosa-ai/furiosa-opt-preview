@@ -11,15 +11,23 @@ axes![Head = 4, Lane = 64];
 type Row = m![Head, Lane];
 type Block = HbmTensor<i32, m![1], m![Lane, Head]>;
 
-/// Host bytes a transfer moves for longer than a CPU access to other bytes takes.
+/// Host bytes a transfer moves for longer than a small CPU access takes.
 const LARGE: usize = 512 << 20;
+
+fn host_zero(len: usize) -> Result<HostBuffer, Error> {
+    if cfg!(backend = "npu") {
+        HostBuffer::zero(len)
+    } else {
+        Ok(HostBuffer::from_vec(vec![0; len]))
+    }
+}
 
 /// Rows of a host buffer, typed as tensors, move to and from device tensors as host tensors of
 /// those types do, relaid out where a row's order is not the device's.
 #[tokio::test]
 async fn views_move_rows_of_host_memory() -> eyre::Result<()> {
     let mut device = Device::new(Topology { chips: 1, pes: 8 })?;
-    let mut host = HostBuffer::zero(3 * Block::size());
+    let mut host = host_zero(3 * Block::size())?;
     let first = host.slice_mut(..)?.chunks(Block::size()).next().expect("a first row");
     first
         .into_bytes()?
@@ -60,7 +68,7 @@ async fn views_move_rows_of_host_memory() -> eyre::Result<()> {
 async fn reads_a_row_beside_a_moving_transfer() -> eyre::Result<()> {
     let mut device: Device = Device::new(Topology { chips: 1, pes: 8 })?;
     let source = HbmBuffer::alloc(&device, LARGE)?;
-    let mut host = HostBuffer::zero(Block::size() + LARGE);
+    let mut host = host_zero(Block::size() + LARGE)?;
     let (first, rest) = host.slice_mut(..)?.split_at(Block::size())?;
     first.into_bytes()?.fill(7);
     let mut read = pin!(source.to_host(&mut device.pdma).output(rest).submit());
@@ -93,7 +101,7 @@ async fn picked_blocks_move_in_one_batch() -> eyre::Result<()> {
     // SAFETY: each transfer below completes before the next one starts.
     let mut picked = unsafe { blocks.pick(&[3, 1]) }?;
 
-    let mut host = HostBuffer::zero(2 * Block::size());
+    let mut host = host_zero(2 * Block::size())?;
     let rows = host.slice_mut(..)?.chunks(Block::size());
     device.pdma.to_host(picked.iter().zip(rows)).await?;
     assert_eq!(host[row(0)], bytes[row(3)]);

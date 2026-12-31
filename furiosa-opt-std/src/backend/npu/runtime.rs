@@ -8,8 +8,8 @@ use super::registry;
 use crate::Error;
 use crate::backend::{Allocation, Runtime};
 use crate::runtime::{
-    Access, DeviceOutput, DeviceSend, HbmBufferSlice, HbmBufferSliceMut, HostBufferSlice, HostBufferSliceMut, Launched,
-    Placement, Region, Submitted, Topology, Usage, launch_memory,
+    Access, DeviceOutput, DeviceSend, HbmBufferSlice, HbmBufferSliceMut, HostBuffer, HostBufferSlice,
+    HostBufferSliceMut, Launched, Placement, Region, Submitted, Topology, Usage, launch_memory,
 };
 
 impl Runtime for Npu {
@@ -50,6 +50,10 @@ impl Runtime for Npu {
         layout: impl Into<rt::memory::Layout>,
     ) -> Result<rt::Buffer, Error> {
         Ok(device.device.alloc(kind, layout)?)
+    }
+
+    fn alloc_host(len: usize) -> Result<HostBuffer, Error> {
+        HostBuffer::zero(len)
     }
 
     fn write<'a>(

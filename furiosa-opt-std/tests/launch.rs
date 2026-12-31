@@ -189,10 +189,14 @@ async fn launches_beside_submitted_transfers() -> Result<(), Error> {
     let model = HbmTensor::<f32, m![1], m![A]>::alloc(&device)?;
     let mut target = HbmBuffer::alloc(&device, 32)?;
     let mut back = HostTensor::<i32, m![A]>::zero();
-    let written = HostBuffer::from(&[7; 32])
-        .to_hbm(&mut device.pdma)
-        .output(&mut target)
-        .submit();
+    let written = if cfg!(backend = "npu") {
+        HostBuffer::copy(&[7; 32])?
+    } else {
+        HostBuffer::from_vec(vec![7; 32])
+    }
+    .to_hbm(&mut device.pdma)
+    .output(&mut target)
+    .submit();
     let staged = HostTensor::<i32, m![A]>::from_vec(vec![9; 8])
         .to_hbm::<m![1], m![A]>(&mut device.pdma)
         .submit();

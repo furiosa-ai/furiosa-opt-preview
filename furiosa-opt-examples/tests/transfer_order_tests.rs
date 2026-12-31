@@ -36,7 +36,11 @@ async fn launches_beside_a_large_submitted_transfer() -> eyre::Result<()> {
     let source = HostTensor::<i8, m![A, B]>::from_vec(values())
         .to_hbm::<m![1], m![A, B]>(&mut device.pdma)
         .await?;
-    let large = HostBuffer::zero(LARGE);
+    let large = if cfg!(backend = "npu") {
+        HostBuffer::zero(LARGE)?
+    } else {
+        HostBuffer::from_vec(vec![0; LARGE])
+    };
     let mut target = HbmBuffer::alloc(&device, LARGE)?;
     let mut written = pin!(large.to_hbm(&mut device.pdma).output(&mut target).submit());
     let copied = device.launch(tuple_passthrough, ((&source,),)).await?;

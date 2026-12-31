@@ -86,6 +86,10 @@ impl Runtime for Cpu {
         Ok(Buffer::alloc(&device.allocator, kind, layout)?)
     }
 
+    fn alloc_host(len: usize) -> Result<HostBuffer, Error> {
+        Ok(HostBuffer::from_vec(vec![0; len]))
+    }
+
     fn write<'a>(
         device: &Host,
         pairs: Vec<(HostBufferSlice<'a>, HbmBufferSliceMut<'a, Self>)>,

@@ -227,9 +227,12 @@ impl<B: Backend> Work for ToHost<'_, B> {
     type Future = impl Future<Output = Result<HostBuffer, Error>> + Send + 'static;
 
     fn submit(self) -> Submitted<Self::Future> {
-        let mut host = HostBuffer::zero(self.from.region.host_len());
-        let read = B::read(self.dma.device(), vec![(self.from, (&mut host).into())]);
+        let submitted = B::alloc_host(self.from.region.host_len()).map(|mut host| {
+            let read = B::read(self.dma.device(), vec![(self.from, (&mut host).into())]);
+            (host, read)
+        });
         Submitted(async move {
+            let (host, read) = submitted?;
             read.await?;
             Ok(host)
         })

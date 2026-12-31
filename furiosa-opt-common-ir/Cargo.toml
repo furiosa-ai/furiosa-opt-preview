@@ -1,6 +1,6 @@
 [package]
 name = "furiosa-opt-common-ir"
-version = "0.9.0+gbb94ca8a"
+version = "0.9.0+ge3a45956"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/furiosa-ai/furiosa-opt-preview"

@@ -120,6 +120,10 @@ pub trait Runtime: Sized + 'static {
     /// [`Kind::DramShared`] for memory another chip's device code writes, [`Kind::Dram`] otherwise.
     fn alloc(device: &Self::Device, kind: Kind, layout: impl Into<Layout>) -> Result<Self::Buffer, Error>;
 
+    /// `len` zeroed bytes of host memory for an unnamed `to_host` destination: page-locked on a
+    /// device backend, ordinary memory on the host simulator.
+    fn alloc_host(len: usize) -> Result<HostBuffer, Error>;
+
     /// Submits a batch as one runtime write, each host's bytes chip after chip in rank order, and
     /// returns its completion, which borrows none of the pairs: pinned host bytes stay leased until
     /// the copy ends, and other host bytes are copied before this returns. The caller checked every

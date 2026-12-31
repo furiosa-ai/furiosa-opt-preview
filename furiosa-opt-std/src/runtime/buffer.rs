@@ -342,10 +342,11 @@ impl<'a, B: Backend> From<&'a mut HbmBuffer<B>> for HbmBufferSliceMut<'a, B> {
     }
 }
 
-/// Host memory for transfers: page-locked where the system provides it, so a transfer reads or
-/// writes it directly and asynchronously; otherwise ordinary memory, whose transfer completes before
-/// its first poll returns. CPU access through `Deref` waits for any transfer still using it; a
-/// slice's [`HostBufferSlice::bytes`] waits only for the transfers on its own bytes.
+/// Host memory for transfers: [`HostBuffer::zero`] and [`HostBuffer::copy`] allocate page-locked
+/// memory that transfers directly and asynchronously; [`HostBuffer::from_vec`] holds ordinary
+/// memory whose transfer completes before its first poll returns. CPU access through `Deref` waits
+/// for any transfer still using it; a slice's [`HostBufferSlice::bytes`] waits only for the
+/// transfers on its own bytes.
 ///
 /// # Panics
 /// CPU access through `Deref` panics if failed device work leaves the pinned buffer's contents
@@ -358,12 +359,28 @@ enum HostMemory {
 }
 
 impl HostBuffer {
-    /// `len` zeroed bytes, page-locked where the system provides it.
-    pub fn zero(len: usize) -> Self {
-        // ponytail: an allocation that cannot be page-locked stays usable, only synchronous.
-        Self(
-            furiosa_opt_rt::Pinned::zeroed(len).map_or_else(|_| HostMemory::Pageable(vec![0; len]), HostMemory::Pinned),
-        )
+    /// `len` zeroed bytes of page-locked memory; an empty buffer holds no bytes.
+    ///
+    /// # Errors
+    /// [`Error::Device`] when the system cannot page-lock `len` bytes.
+    pub fn zero(len: usize) -> Result<Self, Error> {
+        if len == 0 {
+            return Ok(Self(HostMemory::Pageable(Vec::new())));
+        }
+        furiosa_opt_rt::Pinned::zeroed(len)
+            .map(HostMemory::Pinned)
+            .map(Self)
+            .map_err(Error::from)
+    }
+
+    /// A copy of `bytes` in page-locked memory; an empty slice holds no bytes.
+    ///
+    /// # Errors
+    /// [`Error::Device`] when the system cannot page-lock `bytes.len()` bytes.
+    pub fn copy(bytes: &[u8]) -> Result<Self, Error> {
+        let mut host = Self::zero(bytes.len())?;
+        host.copy_from_slice(bytes);
+        Ok(host)
     }
 
     /// `bytes` as they are, in ordinary memory.
@@ -390,7 +407,10 @@ impl HostBuffer {
     }
 
     /// The same bytes, moved to page-locked memory; empty or already pinned memory stays.
-    pub(crate) fn pin(self) -> Result<Self, Error> {
+    ///
+    /// # Errors
+    /// [`Error::Device`] when the system cannot page-lock the memory.
+    pub fn pin(self) -> Result<Self, Error> {
         match self.0 {
             HostMemory::Pageable(bytes) if !bytes.is_empty() => {
                 let mut pinned = furiosa_opt_rt::Pinned::zeroed(bytes.len())?;
@@ -398,6 +418,17 @@ impl HostBuffer {
                 Ok(Self(HostMemory::Pinned(pinned)))
             }
             memory => Ok(Self(memory)),
+        }
+    }
+
+    /// A copy in the same kind of memory, preserving whether transfers run asynchronously.
+    ///
+    /// # Errors
+    /// [`Error::Device`] when cloning a page-locked buffer cannot page-lock the copy.
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        match &self.0 {
+            HostMemory::Pinned(pinned) => Self::copy(pinned),
+            HostMemory::Pageable(bytes) => Ok(Self(HostMemory::Pageable(bytes.clone()))),
         }
     }
 
@@ -452,15 +483,6 @@ impl Debug for HostBuffer {
     }
 }
 
-/// A copy of `bytes` in memory [`HostBuffer::zero`] provides.
-impl<T: AsRef<[u8]> + ?Sized> From<&T> for HostBuffer {
-    fn from(bytes: &T) -> Self {
-        let mut host = Self::zero(bytes.as_ref().len());
-        host.copy_from_slice(bytes.as_ref());
-        host
-    }
-}
-
 /// The vector's memory as it is: ordinary memory.
 impl From<Vec<u8>> for HostBuffer {
     fn from(bytes: Vec<u8>) -> Self {
@@ -477,14 +499,14 @@ impl From<HostBuffer> for Vec<u8> {
     }
 }
 
-/// A copy in the same kind of memory, so every copy transfers as the original does; pinned memory
-/// the system no longer provides falls back as [`HostBuffer::zero`] does.
+/// A copy in the same kind of memory.
+///
+/// # Panics
+/// Panics if cloning a page-locked buffer cannot page-lock the copy; use [`HostBuffer::try_clone`]
+/// to handle allocation failure.
 impl Clone for HostBuffer {
     fn clone(&self) -> Self {
-        match &self.0 {
-            HostMemory::Pinned(pinned) => Self::from(&**pinned),
-            HostMemory::Pageable(bytes) => Self(HostMemory::Pageable(bytes.clone())),
-        }
+        self.try_clone().expect("cloning page-locked HostBuffer failed")
     }
 }
 

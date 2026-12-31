@@ -108,13 +108,21 @@ async fn slices_move_their_chips_only() -> Result<(), Error> {
 #[tokio::test]
 async fn host_buffers_transfer_like_other_bytes() -> Result<(), Error> {
     let mut device: Device = Device::new(Topology { chips: 2, pes: 8 })?;
-    let host = HostBuffer::from(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let host = if cfg!(backend = "npu") {
+        HostBuffer::copy(&[0, 1, 2, 3, 4, 5, 6, 7])?
+    } else {
+        HostBuffer::from_vec(vec![0, 1, 2, 3, 4, 5, 6, 7])
+    };
     let mut buffer = host.to_hbm(&mut device.pdma).await?;
     host.slice(..4)?
         .to_hbm(&mut device.pdma)
         .output(buffer.slice_mut(1, ..)?)
         .await?;
-    let mut back = HostBuffer::zero(8);
+    let mut back = if cfg!(backend = "npu") {
+        HostBuffer::zero(8)?
+    } else {
+        HostBuffer::from_vec(vec![0; 8])
+    };
     buffer.to_host(&mut device.pdma).output(&mut back).await?;
     assert_eq!(back[..], [0, 1, 2, 3, 0, 1, 2, 3]);
     let mut part = [0; 2];
@@ -133,12 +141,12 @@ async fn host_buffers_transfer_like_other_bytes() -> Result<(), Error> {
 #[test]
 fn host_tensors_keep_their_buffers_bytes() -> Result<(), Error> {
     let bytes = (0..64).collect::<Vec<u8>>();
-    let mut host = HostBuffer::zero(bytes.len());
+    let mut host = HostBuffer::from_vec(vec![0; bytes.len()]);
     host.copy_from_slice(&bytes);
     let tensor = HostTensor::<i32, m![A]>::try_from(host)?;
     assert_eq!(&*tensor.into_buffer(), &bytes[..]);
     assert!(matches!(
-        HostTensor::<i32, m![A]>::try_from(HostBuffer::zero(60)),
+        HostTensor::<i32, m![A]>::try_from(HostBuffer::from_vec(vec![0; 60])),
         Err(Error::Invalid(_))
     ));
     Ok(())
@@ -152,7 +160,7 @@ async fn batches_preserve_unselected_bytes() -> Result<(), Error> {
     let mut first = HostBufferSlice::from(&[9; 12]).to_hbm(&mut device.pdma).await?;
     let mut alias = first.alias(..)?;
     let mut second = HostBufferSlice::from(&[8; 12]).to_hbm(&mut device.pdma).await?;
-    let host = HostBuffer::from(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let host = HostBuffer::from_vec(vec![1, 2, 3, 4, 5, 6, 7, 8]);
     // When
     device
         .pdma
@@ -185,7 +193,7 @@ async fn batches_read_selected_chips() -> Result<(), Error> {
     let second = HostBufferSlice::from(&(21..=32).collect::<Vec<u8>>())
         .to_hbm(&mut device.pdma)
         .await?;
-    let mut host = HostBuffer::zero(8);
+    let mut host = HostBuffer::from_vec(vec![0; 8]);
     let (head, rest) = host.slice_mut(..)?.split_at(2)?;
     let (middle, tail) = rest.split_at(2)?;
     device
@@ -290,7 +298,7 @@ async fn host_slices_split_into_pieces() -> Result<(), Error> {
     let source = HostBufferSlice::from(&(0..10).collect::<Vec<u8>>())
         .to_hbm(&mut device.pdma)
         .await?;
-    let mut host = HostBuffer::zero(10);
+    let mut host = HostBuffer::from_vec(vec![0; 10]);
     let rows = [source.slice(.., ..4)?, source.slice(.., 4..8)?, source.slice(.., 8..)?];
     device
         .pdma
@@ -315,7 +323,7 @@ async fn tensors_move_in_byte_batches() -> Result<(), Error> {
         .to_hbm::<m![Rank], m![A]>(&mut device.pdma)
         .await?;
     let bytes = |values: Vec<i32>| values.into_iter().flat_map(i32::to_le_bytes).collect::<Vec<u8>>();
-    let mut host = HostBuffer::zero(128);
+    let mut host = HostBuffer::from_vec(vec![0; 128]);
     device.pdma.to_host([(&tensor, &mut host)]).await?;
     let chip_major = (0..2).flat_map(|rank| (0..16).map(move |a| a * 2 + rank));
     assert_eq!(host[..], bytes(chip_major.collect())[..]);
@@ -351,7 +359,7 @@ async fn views_move_rows_of_host_memory() -> Result<(), Error> {
     let chip_major: Vec<i32> = (0..2)
         .flat_map(|rank| (0..4).flat_map(move |lane| (0..2).map(move |head| head * 8 + rank * 4 + lane)))
         .collect();
-    let mut host = HostBuffer::zero(4 * 64);
+    let mut host = HostBuffer::from_vec(vec![0; 4 * 64]);
     host[64..128].copy_from_slice(&HostTensor::<i32, Row>::from_vec(0..16).into_buffer());
 
     let mut tensor = HostTensorView::<i32, Row>::try_from(host.slice(64..128)?)?
@@ -387,7 +395,7 @@ async fn views_move_rows_of_host_memory() -> Result<(), Error> {
 /// A host view takes host bytes of exactly its tensor's length.
 #[test]
 fn views_refuse_other_lengths() -> Result<(), Error> {
-    let mut host = HostBuffer::zero(68);
+    let mut host = HostBuffer::from_vec(vec![0; 68]);
     assert!(invalid(HostTensorView::<i32, m![A]>::try_from(host.slice(..60)?)));
     assert!(invalid(HostTensorViewMut::<i32, m![A]>::try_from(host.slice_mut(..)?)));
     assert!(HostTensorView::<i32, m![A]>::try_from(host.slice(4..)?).is_ok());
@@ -537,5 +545,40 @@ async fn copies_reject_mismatched_foreign_and_overlapping_pairs() -> Result<(), 
         .await;
     assert!(matches!(dst_overlap, Err(Error::Device(DeviceError::Busy))));
     assert_eq!(dst.to_host(&mut device.pdma).await?[..], [9; 8]);
+    Ok(())
+}
+
+/// Page-locked constructors never fall back to pageable memory: a nonempty allocation either returns
+/// pinned memory or fails with `Error::Device`, while `from_vec` explicitly allocates pageable memory.
+#[test]
+fn pinned_constructors_never_fall_back_to_pageable() -> Result<(), Error> {
+    let empty = HostBuffer::zero(0)?;
+    assert!(empty.is_empty());
+
+    match HostBuffer::zero(64) {
+        Ok(buffer) => {
+            assert!(buffer.is_pinned());
+            assert_eq!(&buffer[..], &[0; 64]);
+            let cloned = buffer.try_clone()?;
+            assert!(cloned.is_pinned());
+        }
+        Err(Error::Device(_)) => {}
+        Err(other) => panic!("expected Error::Device when pinning fails, got {other:?}"),
+    }
+
+    match HostBuffer::copy(&[1u8, 2, 3, 4]) {
+        Ok(buffer) => {
+            assert!(buffer.is_pinned());
+            assert_eq!(&buffer[..], &[1, 2, 3, 4]);
+        }
+        Err(Error::Device(_)) => {}
+        Err(other) => panic!("expected Error::Device when pinning fails, got {other:?}"),
+    }
+
+    let pageable = HostBuffer::from_vec(vec![5; 16]);
+    assert!(!pageable.is_pinned());
+    let cloned = pageable.try_clone()?;
+    assert!(!cloned.is_pinned());
+    assert_eq!(&cloned[..], &[5; 16]);
     Ok(())
 }

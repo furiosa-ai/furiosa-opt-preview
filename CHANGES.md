@@ -57,6 +57,13 @@ How entries are written:
 
 ### Changed
 
+- `HostBuffer::zero(len)` and `HostBuffer::copy(bytes)` (replacing `From<&T>`) return
+  `Result<HostBuffer, Error>` and fail with `Error::Device` when page-locked allocation fails
+  instead of silently falling back to pageable memory; `ToHost` on the NPU backend propagates the
+  same error, and `HostBuffer::pin` and `HostBuffer::try_clone` are public. Why: silent pageable
+  fallback degrades PCIe DMA throughput and forces synchronous transfers without surfacing fd-limit
+  or dma-heap permission errors. Migrate: handle the `Result` with `?`, or opt into pageable memory
+  explicitly at the application boundary via `HostBuffer::from_vec`.
 - On the host, the padding of `m![1 # N]` holds no copy of the live cells, as on a device: a tensor
   placed on `Chip = m![1 # 2]` reaches chip 0 only. Why: a program that read a padded chip passed
   its host tests and read garbage on the NPU. Migrate: write `m![N]` where every chip, cluster or

@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 
 use arrayvec::ArrayVec;
+use io_uring::squeue::Entry;
 
 use super::engine::Engine;
-use super::{Channel, Command, Direction, Ring};
+use super::{Channel, Command, Ring};
+use crate::driver::kernel::Delegate;
 use crate::{Error, Result};
 
 #[cfg_attr(
@@ -18,25 +20,48 @@ use crate::{Error, Result};
 pub(crate) enum Transport {
     Driver {
         ring: Ring,
-        channels: BTreeMap<u8, Channels>,
+        channels: Channels,
     },
     #[cfg(test)]
     Fake(fake::Fake),
 }
 
 impl Transport {
-    pub(crate) fn open(chips: impl IntoIterator<Item = u8>, depth: u32) -> Result<Self> {
-        let channels = chips
-            .into_iter()
-            .map(|chip| {
-                let open = (0..4)
-                    .map(|channel| Channel::open(chip, channel))
-                    .collect::<Result<_>>()?;
-                Ok((chip, Channels { open, next: [0; 2] }))
-            })
-            .collect::<Result<_>>()?;
-        let ring = Ring::open(depth).map_err(|why| Error::Device(format!("opening io_uring: {why}")))?;
+    /// `chips`' channels, delegated to the SoC for the PEs in `delegate` when given and every chip
+    /// can, else held here.
+    pub(crate) fn open(chips: impl IntoIterator<Item = u8>, delegate: Option<u8>) -> Result<Self> {
+        let chips = chips.into_iter().collect::<Vec<_>>();
+        let delegates = match delegate {
+            Some(pes) => (chips.iter())
+                .map(|&chip| Ok(Delegate::open(chip, pes)?.map(|delegate| (chip, delegate))))
+                .collect::<Result<Option<_>>>()?,
+            None => None,
+        };
+        let channels = match delegates {
+            Some(delegates) => Channels::Delegated(delegates),
+            None => Channels::Held(
+                (chips.into_iter())
+                    .map(|chip| {
+                        let open = (0..4)
+                            .map(|channel| Channel::open(chip, channel))
+                            .collect::<Result<_>>()?;
+                        Ok((chip, Held { open, next: [0; 2] }))
+                    })
+                    .collect::<Result<_>>()?,
+            ),
+        };
+        let ring = Ring::open(super::queue::DEPTH, channels.delegated())
+            .map_err(|why| Error::Device(format!("opening io_uring: {why}")))?;
         Ok(Self::Driver { ring, channels })
+    }
+
+    /// Whether the SoC holds the channels.
+    pub(crate) fn delegated(&self) -> bool {
+        match self {
+            Self::Driver { channels, .. } => channels.delegated(),
+            #[cfg(test)]
+            Self::Fake(_) => false,
+        }
     }
 }
 
@@ -48,10 +73,7 @@ impl Engine for Transport {
         match self {
             Self::Driver { ring, channels } => {
                 let entries = commands
-                    .map(|(tag, command)| {
-                        let channels = channels.get_mut(&command.chip()).expect("validated DMA chip");
-                        (tag, command.encode(channels.select(command.direction()), tag))
-                    })
+                    .map(|(tag, command)| (tag, channels.encode(command, tag)))
                     .collect::<ArrayVec<_, { super::queue::DEPTH as usize }>>();
                 ring.submit(entries.iter().map(|(tag, entry)| (*tag, entry)))
             }
@@ -72,17 +94,38 @@ impl Engine for Transport {
     }
 }
 
-pub(crate) struct Channels {
+/// Every chip's channels, by whether the host holds them: all chips alike.
+pub(crate) enum Channels {
+    /// Each chip's channels 0 to 3, opened here; each command names one.
+    Held(BTreeMap<u8, Held>),
+    /// The channels are the SoC's: commands go in without one and the SoC assigns it.
+    Delegated(BTreeMap<u8, Delegate>),
+}
+
+/// One chip's channels 0 to 3, and for each direction the one of its pair the last command took.
+pub(crate) struct Held {
     open: Vec<Channel>,
     next: [usize; 2],
 }
 
 impl Channels {
-    /// Each direction alternates between its two reserved channels.
-    fn select(&mut self, direction: Direction) -> &Channel {
-        let next = &mut self.next[direction as usize];
-        *next ^= 1;
-        &self.open[direction as usize * 2 + *next]
+    /// The entry that moves `command` as `tag`; held channels alternate within each direction.
+    fn encode(&mut self, command: &Command, tag: u64) -> Entry {
+        let chip = command.chip();
+        match self {
+            Self::Held(chips) => {
+                let Held { open, next } = chips.get_mut(&chip).expect("validated DMA chip");
+                let direction = command.direction() as usize;
+                let next = &mut next[direction];
+                *next ^= 1;
+                command.encode(&open[direction * 2 + *next], tag)
+            }
+            Self::Delegated(chips) => command.encode_delegated(&chips[&chip], tag),
+        }
+    }
+
+    fn delegated(&self) -> bool {
+        matches!(self, Self::Delegated(_))
     }
 }
 

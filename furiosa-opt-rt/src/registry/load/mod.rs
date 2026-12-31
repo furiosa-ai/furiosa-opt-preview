@@ -38,7 +38,7 @@ pub async unsafe fn load(entry: &Entry, device: &Arc<Device>, profile: Option<su
         Some(weight) => {
             let shard = weight.bytes.len() / usize::from(image.topology.chips);
             let mut buffer = device.alloc(weight.kind.into(), shard)?;
-            device.write([(weight.bytes.into(), buffer.slice_mut(..)?)]).await?;
+            device.stage(weight.bytes, [buffer.slice_mut(..)?]).await?;
             Some(buffer)
         }
         None => None,

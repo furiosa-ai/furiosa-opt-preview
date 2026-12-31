@@ -9,12 +9,12 @@ use furiosa_opt_ipc::{Configure, ConfigureOption, DRIVER_DEADLINE, Identity, Sta
 
 use super::chip::{Group, Pdma};
 use super::cluster::{Cluster, PeRange};
-use super::dma::DmaQueue;
+use super::dma::{DmaQueue, Transport};
 use super::dram::Dram;
 use super::kernel::{self, window::Window};
 use super::mailbox::{self, Boot, Bootloader, Mailbox};
 use super::{DRAM_BASE, Driver};
-use crate::arch::rngd;
+use crate::arch::rngd::{self, dma::Config};
 use crate::buffer::Ranges;
 use crate::{Error, Placement, Result};
 
@@ -72,25 +72,35 @@ impl Driver {
             .map(|chip| chip.open(DRAM_BASE))
             .collect::<Vec<_>>();
         let pdma = Pdma::reserve(&chips)?;
+        let transport = Transport::open(members.iter().copied(), pdma.is_none().then_some(mask))?;
+        let ranges = PeRange::clusters(pes.clone())?;
+        let count = members.len() as u8;
         for (index, mailbox) in mailboxes.iter_mut().enumerate() {
             let (rank, column) = (index / clusters, index % clusters);
             let (chip, dram) = (&chips[rank], &drams[rank]);
+            let scratch = chip.base + dram.free.end as u64;
+            let dma = match &pdma {
+                Some(pdma) => Some(pdma.chips[rank].config(scratch, chip.peers, count, column, clusters)),
+                None => transport.delegated().then(|| Config::Soc {
+                    completions: scratch,
+                    pes: ranges[column].mask(),
+                    rank: rank as u8,
+                    members: count,
+                }),
+            };
             let configure = Configure {
                 options: [
                     Some(ConfigureOption::Identity(Identity {
                         physical: physical[rank],
                         rank: rank as u8,
-                        chips: members.len() as u8,
+                        chips: count,
                         cluster: index as u8,
                     })),
                     Some(ConfigureOption::LogLevel(log_level)),
                     Some(ConfigureOption::LaunchTimeout(
                         u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX),
                     )),
-                    (pdma.as_ref()).map(|pdma| {
-                        let scratch = chip.base + dram.free.end as u64;
-                        ConfigureOption::Dma(pdma.config(chip, rank, scratch, column, clusters))
-                    }),
+                    dma.map(ConfigureOption::Dma),
                 ]
                 .into_iter()
                 .flatten()
@@ -113,7 +123,7 @@ impl Driver {
             shared_end.saturating_sub(window as usize)
         };
         let mailboxes = Arc::new(Mutex::new(mailboxes));
-        let dma = DmaQueue::open(members.iter().copied(), Arc::clone(&mailboxes), worker)?;
+        let dma = DmaQueue::new(transport, Arc::clone(&mailboxes), worker);
         Ok(Self {
             poison: Arc::clone(dma.poison()),
             dma,

@@ -5,6 +5,7 @@ mod slot;
 mod transfer;
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
@@ -12,9 +13,9 @@ use arrayvec::ArrayVec;
 
 use super::engine::{Copies, Copy, Engine, Flight};
 use super::{Command, Transport};
-use crate::Result;
 use crate::buffer::Waiters;
 use crate::driver::Poison;
+use crate::driver::kernel;
 use crate::driver::mailbox::Mailbox;
 use slot::{Slot, Slots, State};
 pub(crate) use transfer::Transfer;
@@ -26,6 +27,8 @@ pub(crate) struct DmaQueue {
     waiting: Mutex<VecDeque<usize>>,
     poison: Arc<Poison>,
     transport: Mutex<Transport>,
+    /// Whether the SoC holds the transport's channels, read without its lock.
+    delegated: bool,
     /// The device's clusters, shared with launches; each copies mapped host memory on its own
     /// channels.
     mailboxes: Arc<Mutex<Vec<Mailbox>>>,
@@ -38,25 +41,32 @@ pub(crate) struct DmaQueue {
 }
 
 impl DmaQueue {
-    pub(crate) fn open(
-        chips: impl IntoIterator<Item = u8>,
-        mailboxes: Arc<Mutex<Vec<Mailbox>>>,
-        worker: Waker,
-    ) -> Result<Self> {
-        Ok(Self::new(Transport::open(chips, DEPTH)?, mailboxes, worker))
-    }
-
     pub(crate) fn new(transport: Transport, mailboxes: Arc<Mutex<Vec<Mailbox>>>, worker: Waker) -> Self {
         Self {
             slots: Slots::new(SLOTS),
             waiting: Mutex::default(),
             poison: Arc::default(),
+            delegated: transport.delegated(),
             transport: Mutex::new(transport),
             mailboxes,
             flight: Mutex::default(),
             worker,
             waiters: Mutex::default(),
         }
+    }
+
+    /// `len` bytes in the ranges one command each moves.
+    pub(crate) fn chunks(&self, len: usize) -> impl ExactSizeIterator<Item = Range<usize>> + use<> {
+        let limit = match self.delegated {
+            true => kernel::DELEGATED_LIMIT,
+            false => kernel::CHANNEL_LIMIT,
+        };
+        Command::chunks(len, limit)
+    }
+
+    /// [`Transport::delegated`].
+    pub(crate) fn delegated(&self) -> bool {
+        self.delegated
     }
 
     /// Collects completed commands, then publishes waiting slots as room frees; true when no
@@ -230,6 +240,11 @@ pub(crate) mod fixture {
         }
     }
 
+    /// Makes `queue` one whose channels the SoC holds.
+    pub(crate) fn delegate(queue: &mut DmaQueue) {
+        queue.delegated = true;
+    }
+
     /// Adds a one-byte read of `buffer` to `transfer`, into `host` when given, else into
     /// borrowed host bytes.
     pub(crate) fn push(transfer: &mut Transfer<'_>, buffer: &crate::Buffer, host: Option<&crate::Pinned>) {
@@ -277,7 +292,7 @@ pub(crate) mod fixture {
     }
 
     /// The engine answers command `tag`; the observer to wake once that ends its transfer.
-    pub(crate) fn finish(queue: &DmaQueue, tag: u64, result: Result<()>) -> Option<Waker> {
+    pub(crate) fn finish(queue: &DmaQueue, tag: u64, result: crate::Result<()>) -> Option<Waker> {
         queue.finish(tag, result)
     }
 

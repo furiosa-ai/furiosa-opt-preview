@@ -10,16 +10,13 @@ use io_uring::{opcode::UringCmd16, squeue::Entry, types::Fd};
 use smallvec::{SmallVec, smallvec};
 
 use crate::driver::kernel::{
-    DmabufCommand, ScatterCommand, Segment, URING_CMD_DMABUF_READ, URING_CMD_DMABUF_WRITE, URING_CMD_SCATTER_READ,
+    CHANNEL_LIMIT, Delegate, DelegatedCommand, DmabufCommand, ScatterCommand, Segment, URING_CMD_DELEGATED_READ,
+    URING_CMD_DELEGATED_WRITE, URING_CMD_DMABUF_READ, URING_CMD_DMABUF_WRITE, URING_CMD_SCATTER_READ,
     URING_CMD_SCATTER_WRITE, node,
 };
 use crate::pinned::DmaBuf;
 use crate::{Error, Result};
 use std::sync::Arc;
-
-/// The bytes one driver request moves at most: the driver rejects requests totaling 4 GiB, and
-/// aligned offsets preserve host page alignment.
-const LIMIT: usize = (1_usize << 32) - 4096;
 
 /// Segments between `host` memory and `chip`; the command stays at a fixed address until
 /// completion, since the driver reads its scatter list in place.
@@ -28,7 +25,7 @@ pub(crate) struct Command {
     direction: Direction,
     host: Memory,
     segments: SmallVec<[Segment; 1]>,
-    /// The bytes of every segment, at most [`LIMIT`].
+    /// The bytes of every segment, at most [`CHANNEL_LIMIT`].
     len: usize,
 }
 
@@ -49,14 +46,14 @@ impl Command {
     }
 
     /// Whether this request has room for `len` more bytes between `chip` and the memory `dmabuf`
-    /// holds, or pageable memory when `None`: it moves at most [`LIMIT`] bytes.
+    /// holds, or pageable memory when `None`: it moves at most [`CHANNEL_LIMIT`] bytes.
     pub(crate) fn takes(&self, chip: u8, dmabuf: Option<&Arc<DmaBuf>>, len: usize) -> bool {
         let memory = match (&self.host, dmabuf) {
             (Memory::Borrowed, None) => true,
             (Memory::Owned(held), Some(dmabuf)) => Arc::ptr_eq(held, dmabuf),
             (Memory::Borrowed, Some(_)) | (Memory::Owned(_), None) => false,
         };
-        memory && self.chip == chip && self.len + len <= LIMIT
+        memory && self.chip == chip && self.len + len <= CHANNEL_LIMIT
     }
 
     /// Adds `len` bytes at `host` in its host memory and at `device` on its chip, once the request
@@ -73,10 +70,33 @@ impl Command {
             .user_data(tag)
     }
 
-    pub(crate) fn chunks(len: usize) -> impl ExactSizeIterator<Item = Range<usize>> {
+    /// The entry that moves this dma-buf segment on the channel the SoC assigns through `delegate`.
+    pub(crate) fn encode_delegated(&self, delegate: &Delegate, tag: u64) -> Entry {
+        let Memory::Owned(dmabuf) = &self.host else {
+            unreachable!("transfers refuse pageable memory when the SoC holds the channels");
+        };
+        let opcode = match self.direction {
+            Direction::Write => URING_CMD_DELEGATED_WRITE,
+            Direction::Read => URING_CMD_DELEGATED_READ,
+        };
+        let command = DelegatedCommand {
+            fd: dmabuf.fd(),
+            count: u16::try_from(self.segments.len()).expect("a delegated command moves one segment"),
+            flags: 0,
+            desc_addr: self.segments.as_ptr().expose_provenance() as u64,
+        };
+        // SAFETY: the command is sixteen bytes of integers with no padding between them.
+        let payload = unsafe { transmute::<DelegatedCommand, [u8; 16]>(command) };
+        UringCmd16::new(Fd(delegate.as_raw_fd()), opcode)
+            .cmd(payload)
+            .build()
+            .user_data(tag)
+    }
+
+    pub(crate) fn chunks(len: usize, limit: usize) -> impl ExactSizeIterator<Item = Range<usize>> {
         (0..len)
-            .step_by(LIMIT)
-            .map(move |start| start..start + LIMIT.min(len - start))
+            .step_by(limit)
+            .map(move |start| start..start + limit.min(len - start))
     }
 
     /// The kernel driver index of the chip the command moves bytes on.
@@ -115,7 +135,7 @@ impl Command {
     /// for a dma-buf.
     fn payload(&self) -> [u8; 16] {
         let desc_addr = self.segments.as_ptr().expose_provenance() as u64;
-        // Each segment holds a byte at least, and a request at most `LIMIT`, so the count fits.
+        // Each segment holds a byte at least, and a request at most `CHANNEL_LIMIT`, so the count fits.
         let count = u32::try_from(self.segments.len()).expect("fewer segments than bytes");
         // SAFETY: both commands are sixteen bytes of integers with no padding between them.
         unsafe {
@@ -186,7 +206,7 @@ mod tests {
     fn covers_large_transfers_with_bounded_requests() {
         for len in [0, 4096, (1_usize << 32) - 1, 1_usize << 32, 7247757312, 48_usize << 30] {
             let mut end = 0;
-            for bytes in Command::chunks(len) {
+            for bytes in Command::chunks(len, CHANNEL_LIMIT) {
                 assert_eq!(bytes.start, end);
                 assert!(
                     bytes.len() < 1_usize << 32,
@@ -206,8 +226,8 @@ mod tests {
         let (pinned, other) = (crate::test::pinned(), crate::test::pinned());
         let (dmabuf, foreign) = (pinned.dmabuf(), other.dmabuf());
         let mut owned = Command::new(0, Direction::Write, Host::Owned(Arc::clone(dmabuf), 0), 0, 4096);
-        assert!(owned.takes(0, Some(dmabuf), LIMIT - 4096));
-        assert!(!owned.takes(0, Some(dmabuf), LIMIT - 4095));
+        assert!(owned.takes(0, Some(dmabuf), CHANNEL_LIMIT - 4096));
+        assert!(!owned.takes(0, Some(dmabuf), CHANNEL_LIMIT - 4095));
         assert!(!owned.takes(1, Some(dmabuf), 1));
         assert!(!owned.takes(0, Some(foreign), 1));
         assert!(!owned.takes(0, None, 1));

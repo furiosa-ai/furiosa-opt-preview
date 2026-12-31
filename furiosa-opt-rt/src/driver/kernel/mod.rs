@@ -1,9 +1,15 @@
 //! The kernel driver's interface: device nodes, mapping offsets, ioctl payloads and calls, and
 //! sysfs.
 
+use std::fs::File;
+use std::mem::{offset_of, size_of};
+use std::os::fd::{AsRawFd, RawFd};
 use std::time::Duration;
 
+use nix::errno::Errno;
+
 use crate::arch::rngd::{DOORBELLS, MAX_CHIPS};
+use crate::{Error, Result};
 
 pub(crate) mod map;
 pub(crate) mod window;
@@ -30,6 +36,18 @@ pub(crate) const URING_CMD_SCATTER_READ: u32 = 0;
 pub(crate) const URING_CMD_SCATTER_WRITE: u32 = 1;
 pub(crate) const URING_CMD_DMABUF_READ: u32 = 3;
 pub(crate) const URING_CMD_DMABUF_WRITE: u32 = 4;
+/// `NPU_DMA_URING_CMD_HOST_DMA_FROM_DEV`.
+pub(crate) const URING_CMD_DELEGATED_READ: u32 = 7;
+/// `NPU_DMA_URING_CMD_HOST_DMA_TO_DEV`.
+pub(crate) const URING_CMD_DELEGATED_WRITE: u32 = 6;
+/// The bytes a channel command moves at most: under the 4 GiB the driver rejects, in whole pages.
+pub(crate) const CHANNEL_LIMIT: usize = (1 << 32) - 4096;
+/// The bytes a delegated command moves at most: the driver's 1024 requests, at worst a page each.
+pub(crate) const DELEGATED_LIMIT: usize = (4 << 20) - (8 << 10);
+/// Why pageable memory has no route on delegated channels: their commands take a dma-buf alone.
+pub(crate) const DELEGATED_PAGEABLE: &str = "BAR0 is closed: pageable host memory has no DMA route";
+/// Why a chip another process delegated cannot be delegated again: the driver takes one group a chip.
+const DELEGATED_SHARED: &str = "BAR0 is closed: another process holds this chip's channels";
 
 /// The signed bootloader to verify and start on the PEs in `pe_ids` once their node opens.
 #[repr(C, packed)]
@@ -145,6 +163,64 @@ pub(crate) struct DmabufCommand {
     pub(crate) count: u32,
     pub(crate) desc_addr: u64,
 }
+
+/// A delegated command's bytes: a [`DmabufCommand`] with `NPU_DMA_HOST_DMA_F_*` `flags`.
+#[repr(C)]
+pub(crate) struct DelegatedCommand {
+    pub(crate) fd: i32,
+    pub(crate) count: u16,
+    pub(crate) flags: u16,
+    pub(crate) desc_addr: u64,
+}
+
+// Pinned to the driver's layout.
+const _: () = assert!(
+    offset_of!(DelegatedCommand, count) == 4
+        && offset_of!(DelegatedCommand, flags) == 6
+        && offset_of!(DelegatedCommand, desc_addr) == 8
+        && size_of::<DelegatedCommand>() == 16
+);
+
+/// A chip's `npuNdma` node after a [`Delegation`]: the SoC drives its channels, with no interrupt.
+pub(crate) struct Delegate(File);
+
+impl Delegate {
+    /// `chip`'s node, with the PEs in `pes` grouped; `None` when the kernel driver has no such node
+    /// or ioctl, and `Error::Unsupported` when another process grouped the chip.
+    pub(crate) fn open(chip: u8, pes: u8) -> Result<Option<Self>> {
+        let node = node(chip, "dma");
+        let file = match File::options().read(true).write(true).open(&node) {
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            file => file.map_err(|why| Error::Device(format!("{node}: {why}")))?,
+        };
+        let delegation = Delegation { pes, reserved: [0; 7] };
+        // SAFETY: `delegation` is the ioctl's argument.
+        match unsafe { delegate(file.as_raw_fd(), &delegation) } {
+            // A driver before the queues, or a virtual function, has no such ioctl.
+            Err(Errno::ENOTTY | Errno::EOPNOTSUPP) => Ok(None),
+            Err(Errno::EBUSY) => Err(Error::Unsupported(format!("{node}: {DELEGATED_SHARED}"))),
+            result => (result.map(|_| Some(Self(file)))).map_err(|why| Error::Device(format!("{node}: {why}"))),
+        }
+    }
+}
+
+impl AsRawFd for Delegate {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+/// The argument of `NPU_DMA_IOCTL_SET_HOST_DMA_GROUP`: the PEs in `pes` share one request ring.
+#[repr(C)]
+pub(crate) struct Delegation {
+    pes: u8,
+    reserved: [u8; 7],
+}
+
+// Pinned to the driver's layout.
+const _: () = assert!(offset_of!(Delegation, reserved) == 1 && size_of::<Delegation>() == 8);
+
+nix::ioctl_write_ptr!(delegate, b'N', 0x07, Delegation);
 
 pub(crate) fn node(chip: u8, name: &str) -> String {
     format!("{NODES}/npu{chip}{name}")

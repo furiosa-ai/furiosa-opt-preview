@@ -163,8 +163,10 @@ impl Driver {
             ticket.ids[cluster] = None;
             match answer {
                 Ok(records) => ticket.replies[cluster] = records,
-                // Firmware without PDMA channels fails the DMA a task issues with this bare status.
-                Err(failure) if failure.status == Status::Internal as i32 && self.pdma.is_none() => {
+                // Firmware given no DMA fails the DMA a task issues with this bare status.
+                Err(failure)
+                    if failure.status == Status::Internal as i32 && self.pdma.is_none() && !self.dma.delegated() =>
+                {
                     return Err(Error::Unsupported(NO_FIRMWARE_DMA.into()));
                 }
                 Err(failure) => return Err(mailbox::refused::<Launch<'_>>(cluster, &failure)),
@@ -227,7 +229,7 @@ const DRAM_BASE: u64 = rngd::DEVICE_MEMORY.start;
 /// Why mapping pinned memory, host operands and device code's DMA are refused when the kernel
 /// driver reserves no PDMA channels for the firmware.
 pub(crate) const NO_FIRMWARE_DMA: &str = "the kernel driver reserves no PDMA channels for the firmware (no NPU_PDMA_CAPS_RESERVE), \
-     so device code cannot move host or peer memory";
+     so device code cannot move host memory, nor peer memory unless the SoC drives the channels";
 
 /// Clusters one device has at most: every cluster of every chip.
 const MAX_CLUSTERS: usize = Topology {

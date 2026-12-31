@@ -37,7 +37,8 @@ pub enum ConfigureOption {
     Identity(Identity),
     /// The finest `log::Level` the firmware reports, as `log::Level as u8` (0 off, 5 trace).
     LogLevel(u8),
-    /// Kernel-reserved PCIe DMA registers, descriptor storage and channels the firmware drives.
+    /// Kernel-reserved PCIe DMA registers, descriptor storage and channels the firmware drives;
+    /// with no registers, the SoC drives the engine for it.
     Dma(Config),
     /// How long a launch may run, in milliseconds, before the firmware fails it as timed out.
     LaunchTimeout(u32),

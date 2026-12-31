@@ -58,6 +58,10 @@ it on each PE cluster.
 ## Kernel driver
 
 Transfers of pinned memory mapped to a device, and DMA issued by device code, need a kernel driver
-that reserves PDMA channels for the firmware. On a driver without that support the device still
-opens: every host transfer takes the driver's own channels, and a launch that needs firmware DMA
-fails with `Error::Unsupported`.
+that reserves PDMA channels for the firmware. When the driver reserves none, as when BAR0 is
+closed, but can hand a chip's channels to the SoC, the SoC drives PDMA instead: host transfers of
+pinned memory go through it, and device code copies only from its chip's memory to a peer's. There,
+mapping pinned memory to a device, writing more pageable memory than the BAR4 window takes, and
+opening a chip another process already handed to the SoC fail with `Error::Unsupported`. On a
+driver with neither, the device still opens: every host transfer takes the driver's own channels,
+and a launch that needs firmware DMA fails with `Error::Unsupported`.

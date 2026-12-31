@@ -14,9 +14,12 @@ use crate::arch::rngd;
 use crate::buffer::{Admission, Lease, Request, Waiters};
 use crate::device::{Contention, Device};
 use crate::driver::dma::{Command, Copy, Direction, Host, Route};
+use crate::driver::kernel::{DELEGATED_LIMIT, DELEGATED_PAGEABLE};
 use crate::memory::Kind;
 use crate::pinned::{Backing, DmaBuf, Registration};
-use crate::{Access, BufferSlice, BufferSliceMut, Error, HostBufferSlice, HostBufferSliceMut, Result, Topology};
+use crate::{
+    Access, BufferSlice, BufferSliceMut, Error, HostBufferSlice, HostBufferSliceMut, Pinned, Result, Topology,
+};
 
 impl Device {
     /// Submits a copy of host bytes into exclusive device views, which moves once the launches and
@@ -43,6 +46,21 @@ impl Device {
             })
             .collect::<SmallVec<[_; 4]>>();
         self.transfer(Direction::Write, pairs)
+    }
+
+    /// Writes `bytes` into each of `views` as [`Self::write`] does; through a pinned copy when the
+    /// channels take no pageable memory and the write is too large for the BAR4 window.
+    pub(crate) async fn stage(&self, bytes: &[u8], views: impl IntoIterator<Item = BufferSliceMut<'_>>) -> Result<()> {
+        let views = views.into_iter().collect::<SmallVec<[_; 8]>>();
+        let pinned = (self.driver.dma.delegated() && bytes.len() * views.len() > MMIO_WRITE_LIMIT)
+            .then(|| Pinned::zeroed(bytes.len()))
+            .transpose()?
+            .map(|mut pinned| {
+                pinned.copy_from_slice(bytes);
+                pinned
+            });
+        let source = pinned.as_ref().map_or_else(|| bytes.into(), |pinned| pinned.slice(..));
+        self.write(views.into_iter().map(|view| (source.clone(), view))).await
     }
 
     /// Submits a copy of shared device views into exclusive host views, which moves once the
@@ -349,7 +367,8 @@ impl TransferContext {
             let dmabuf = pair.pinned.map(|backing| backing.dmabuf);
             let host = (pair.pinned.map_or(pair.host.start, |backing| backing.offset()) + piece.at) as u64;
             let joined = match (piece.way, slots.last_mut()) {
-                (Way::Chunks, Some((commands, _))) if size > 0 => {
+                // The SoC's per-command request limit counts pages, so its commands take one segment each.
+                (Way::Chunks, Some((commands, _))) if size > 0 && !self.driver.dma.delegated() => {
                     (commands.iter_mut()).find(|command| command.takes(chip.index, dmabuf, size))
                 }
                 _ => None,
@@ -357,14 +376,14 @@ impl TransferContext {
             match joined {
                 Some(command) => command.push(host, address, size as u64),
                 None => {
-                    if slots.is_empty() || entries + piece.entries() > SLOT {
+                    if slots.is_empty() || entries + piece.entries > SLOT {
                         slots.push((ArrayVec::new(), 0));
                         entries = 0;
                     }
-                    entries += piece.entries();
+                    entries += piece.entries;
                     let (commands, _) = slots.last_mut().expect("a piece opens its slot");
                     if let Way::Chunks = piece.way {
-                        commands.extend(Command::chunks(size).map(|range| {
+                        commands.extend(self.driver.dma.chunks(size).map(|range| {
                             let at = host + range.start as u64;
                             let memory = match dmabuf {
                                 Some(dmabuf) => Host::Owned(Arc::clone(dmabuf), at),
@@ -489,18 +508,44 @@ impl TransferContext {
                 let way = match (small, pair.source, registration) {
                     (true, source, _) => Way::Window(source.map(|source| &source[at..at + size])),
                     (_, _, Some(registration)) => Way::Stripes(registration, self.stripes(size)),
+                    _ if pair.pinned.is_none() && self.driver.dma.delegated() => {
+                        return Err(Error::Unsupported(DELEGATED_PAGEABLE.into()));
+                    }
                     _ => Way::Chunks,
                 };
-                pieces.push(Piece {
-                    chip,
-                    view: pair.view.on(chip)?,
-                    at,
-                    pair: index,
-                    way,
-                });
+                let view = pair.view.on(chip)?;
+                for bytes in self.spans(way, size) {
+                    let view = view.slice(bytes.clone())?;
+                    let entries = match way {
+                        Way::Window(_) => 1,
+                        Way::Stripes(_, count) => count,
+                        Way::Chunks => self.driver.dma.chunks(view.len()).len(),
+                    };
+                    pieces.push(Piece {
+                        chip,
+                        view,
+                        at: at + bytes.start,
+                        pair: index,
+                        way,
+                        entries,
+                    });
+                }
             }
         }
         Ok(pieces)
+    }
+
+    /// A chip piece of `size` bytes moving `way`, in one or more parts whose commands fit one slot.
+    fn spans(&self, way: Way<'_>, size: usize) -> impl Iterator<Item = Range<usize>> + use<> {
+        let span = match way {
+            // Every part but the last moves a slot's worth of commands.
+            Way::Chunks => (self.driver.dma.chunks(size).nth(SLOT)).map_or(size, |chunk| chunk.start),
+            _ => size,
+        }
+        .max(1);
+        (0..size.max(1))
+            .step_by(span)
+            .map(move |start| start..size.min(start + span))
     }
 
     /// Stores each of `stores`' bytes through its chip's BAR4 window, then releases its lease.
@@ -670,8 +715,17 @@ impl TransferContext {
     /// A lease outlives the slots it covers, since a step's write follows its read's slot.
     async fn stage_copy(&self, pieces: &[CopyPiece<'_>], access: Vec<Lease>) -> Result<()> {
         let longest = pieces.iter().map(|piece| piece.source.len()).max().unwrap_or(0);
-        let mut staging = vec![0u8; longest.min(STAGING)];
-        let host = staging.as_mut_ptr().expose_provenance() as u64;
+        let longest = longest.min(STAGING);
+        // Delegated channels take no pageable memory.
+        let pinned = (self.driver.dma.delegated())
+            .then(|| Pinned::zeroed(longest))
+            .transpose()?;
+        let mut pageable = vec![0u8; if pinned.is_some() { 0 } else { longest }];
+        let address = pageable.as_mut_ptr().expose_provenance() as u64;
+        let host = |at: u64| match &pinned {
+            Some(pinned) => Host::Owned(Arc::clone(pinned.dmabuf()), at),
+            None => Host::Borrowed(address + at),
+        };
         let mut access = access.into_iter();
         let mut lease = access.next().expect("planned slot");
         self.work.collect(Contention::Wait);
@@ -701,7 +755,7 @@ impl TransferContext {
             for start in (0..size).step_by(STAGING) {
                 let len = STAGING.min(size - start);
                 for (direction, view) in [(Direction::Read, piece.source), (Direction::Write, piece.destination)] {
-                    self.stage(piece.chip, direction, host, view.addr() + start, len)
+                    self.stage(piece.chip, direction, &host, view.addr() + start, len)
                         .await
                         .inspect_err(|_| lease.poison())?;
                 }
@@ -711,18 +765,27 @@ impl TransferContext {
         Ok(())
     }
 
-    /// Moves `len` bytes between the host address `host` and `address` in the memory of the chip
-    /// ranked `chip`, on the kernel driver's channels.
-    async fn stage(&self, chip: usize, direction: Direction, host: u64, address: usize, len: usize) -> Result<()> {
+    /// Moves `len` bytes, at most [`STAGING`], between the host memory `host` places each offset at
+    /// and `address` in the memory of the chip ranked `chip`, on the kernel driver's channels.
+    async fn stage(
+        &self,
+        chip: usize,
+        direction: Direction,
+        host: impl Fn(u64) -> Host,
+        address: usize,
+        len: usize,
+    ) -> Result<()> {
         let chip = &self.driver.chips[chip];
         let mut transfer = self.driver.dma.acquire().await?;
-        transfer.push(Route::Channel(Command::new(
-            chip.index,
-            direction,
-            Host::Borrowed(host),
-            chip.base + address as u64,
-            len as u64,
-        )));
+        for range in self.driver.dma.chunks(len) {
+            transfer.push(Route::Channel(Command::new(
+                chip.index,
+                direction,
+                host(range.start as u64),
+                chip.base + (address + range.start) as u64,
+                range.len() as u64,
+            )));
+        }
         transfer.submit().await
     }
 }
@@ -847,6 +910,9 @@ struct Piece<'a> {
     at: usize,
     pair: usize,
     way: Way<'a>,
+    /// The slot entries this piece takes when it joins no command: a window store one, a copy or a
+    /// command one per stripe or chunk.
+    entries: usize,
 }
 
 type Stores<'a> = ArrayVec<(&'a Piece<'a>, Option<&'a [u8]>, Option<(Arc<DmaBuf>, usize)>), SLOT>;
@@ -859,18 +925,6 @@ struct Slot {
     pieces: usize,
 }
 
-impl Piece<'_> {
-    /// The slot entries this piece takes when it joins no command: a window store one, a copy or a
-    /// command one per stripe or chunk.
-    fn entries(&self) -> usize {
-        match self.way {
-            Way::Window(_) => 1,
-            Way::Stripes(_, count) => count,
-            Way::Chunks => Command::chunks(self.view.len()).len(),
-        }
-    }
-}
-
 /// The largest write batch that goes through the BAR4 window: below it, a BAR4 store beats a DMA
 /// round trip, mapped memory or not.
 const MMIO_WRITE_LIMIT: usize = 2 << 10;
@@ -879,6 +933,8 @@ const MMIO_WRITE_LIMIT: usize = 2 << 10;
 const STRIPE: usize = 256 << 10;
 /// Host bytes a copy without firmware DMA stages at most, whatever its length.
 const STAGING: usize = 16 << 20;
+// A staged step fits one slot, even in the commands of delegated channels.
+const _: () = assert!(STAGING.div_ceil(DELEGATED_LIMIT) <= SLOT);
 /// Entries one transfer holds.
 const SLOT: usize = 64;
 // A pair takes at most a stripe per channel, of a u8 channel mask, on every chip.
@@ -1061,6 +1117,73 @@ mod tests {
             .collect::<Vec<_>>();
         expected.sort();
         assert_eq!(commands, expected);
+    }
+
+    /// Delegated channels refuse pageable memory and take each segment of pinned memory, up to
+    /// their limit, as a command of its own.
+    #[test]
+    fn delegates_one_segment_a_command() {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut device = crate::test::with(&[0], 8, Vec::new(), 1 << 14);
+        crate::driver::dma::fixture::delegate(&mut Arc::get_mut(&mut device.driver).unwrap().dma);
+        let host = crate::test::pinned();
+        let mut buffer = device.alloc(Kind::Dram, 8192).unwrap();
+        let bytes = [0; 8192];
+        let pageable = device.write([((&bytes[..]).into(), buffer.slice_mut(..).unwrap())]);
+        assert_eq!(
+            std::pin::pin!(pageable).poll(&mut context),
+            Poll::Ready(Err(Error::Unsupported(DELEGATED_PAGEABLE.into())))
+        );
+        let mut fragments = [0, 4096].map(|at| buffer.alias(at..at + 2048).unwrap());
+        let pairs = (fragments.iter_mut()).map(|fragment| (host.slice(..2048), fragment.slice_mut(..).unwrap()));
+        let mut write = Box::pin(device.write(pairs));
+        let context = &mut context;
+        assert!(write.as_mut().poll(context).is_pending());
+        let transfer = TransferContext {
+            driver: Arc::clone(&device.driver),
+            allocator: Arc::clone(&device.allocator),
+            work: device.work(),
+        };
+        let owned = |at| Host::Owned(Arc::clone(host.dmabuf()), at);
+        let mut staged = Box::pin(transfer.stage(0, Direction::Write, owned, 4096, DELEGATED_LIMIT + 1));
+        assert!(staged.as_mut().poll(context).is_pending());
+        let base = device.driver.chips[0].base;
+        let mut commands = crate::driver::dma::fixture::commands(&device.driver.dma);
+        commands.sort();
+        let at = |fragment: &crate::Buffer| base + fragment.slice(..).unwrap().addr() as u64;
+        let limit = DELEGATED_LIMIT as u64;
+        let mut expected = [
+            (0, at(&fragments[0]), 2048),
+            (0, at(&fragments[1]), 2048),
+            (0, base + 4096, limit),
+            (limit, base + 4096 + limit, 1),
+        ]
+        .map(|segment| (0, vec![segment]));
+        expected.sort();
+        assert_eq!(commands, expected);
+    }
+
+    /// A chip piece moves in the fewest parts whose commands fit a slot, covering every byte once.
+    #[test]
+    fn splits_pieces_into_slots() {
+        let device = crate::test::device(&[0], 8);
+        let context = TransferContext {
+            driver: Arc::clone(&device.driver),
+            allocator: Arc::clone(&device.allocator),
+            work: device.work(),
+        };
+        for size in [0, 1, 300 << 30, (300 << 30) + 1] {
+            let mut end = 0;
+            let mut parts = 0;
+            for bytes in context.spans(Way::Chunks, size) {
+                assert_eq!(bytes.start, end);
+                assert!(context.driver.dma.chunks(bytes.len()).len() <= SLOT);
+                end = bytes.end;
+                parts += 1;
+            }
+            assert_eq!(end, size);
+            assert_eq!(parts, context.driver.dma.chunks(size).len().div_ceil(SLOT).max(1));
+        }
     }
 
     /// A transfer covers the selected chips in rank order and needs an exact host length.

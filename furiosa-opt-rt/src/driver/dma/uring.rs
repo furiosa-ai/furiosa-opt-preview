@@ -11,14 +11,18 @@ use crate::{Error, Result};
 pub(crate) struct Ring(IoUring);
 
 impl Ring {
-    /// A ring that queues `depth` commands for the kernel poller, which takes them without system
-    /// calls until [`SQPOLL_IDLE`] of quiet.
-    pub(crate) fn open(depth: u32) -> io::Result<Self> {
-        IoUring::builder()
+    /// A ring that queues `depth` commands for the kernel's submission poller thread, which takes
+    /// them without system calls until [`SQPOLL_IDLE`] of quiet. When `polled`, for commands that
+    /// raise no interrupt, that thread also polls the driver for their completions.
+    pub(crate) fn open(depth: u32, polled: bool) -> io::Result<Self> {
+        let mut builder = IoUring::builder();
+        builder
             .setup_sqpoll(SQPOLL_IDLE.as_millis() as u32)
-            .setup_cqsize(depth * CQ_PER_SQ)
-            .build(depth)
-            .map(Self)
+            .setup_cqsize(depth * CQ_PER_SQ);
+        if polled {
+            builder.setup_iopoll();
+        }
+        builder.build(depth).map(Self)
     }
 }
 
@@ -123,7 +127,7 @@ mod tests {
     #[test]
     fn answers_commands_collected_late() {
         // One submission slot, so far more commands complete than the completion queue holds.
-        let mut ring = Ring::open(1).unwrap();
+        let mut ring = Ring::open(1, false).unwrap();
         let commands = 256;
         for tag in 0..commands {
             let nop = Nop::new().build().user_data(tag);

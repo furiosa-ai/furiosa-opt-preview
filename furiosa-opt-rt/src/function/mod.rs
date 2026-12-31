@@ -51,9 +51,7 @@ impl Function {
         bind: impl for<'a> Fn(&mut Supplied<'_, 'a>, &mut Arguments) -> Result<F> + Send + Sync + 'static,
     ) -> Result<Self> {
         let mut staging = device.alloc(Kind::Dram, bytes.len())?;
-        device
-            .write(std::iter::repeat(bytes.into()).zip(staging.slice_mut(..)?.chips()))
-            .await?;
+        device.stage(bytes, staging.slice_mut(..)?.chips()).await?;
         let executable = Executable {
             device: Arc::clone(device),
             token: staging.generation(),

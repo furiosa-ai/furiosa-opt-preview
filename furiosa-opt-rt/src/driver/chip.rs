@@ -154,13 +154,6 @@ impl Pdma {
         Ok(reserved.map(|chips| Self { chips }))
     }
 
-    /// What the firmware of `chip`'s column `column` of `clusters` drives, with `scratch` for its
-    /// descriptor chains.
-    pub(crate) fn config(&self, chip: &Chip, rank: usize, scratch: u64, column: usize, clusters: usize) -> Config {
-        let members = self.chips.len() as u8;
-        self.chips[rank].config(scratch, chip.peers, members, column, clusters)
-    }
-
     /// The channels the firmware of the chip ranked `rank`, column `column` of `clusters`, runs on.
     pub(crate) fn channels(&self, rank: usize, column: usize, clusters: usize) -> [RawFd; 4] {
         self.chips[rank].cluster(column, clusters).fds
@@ -255,7 +248,7 @@ impl Dma {
     /// What the firmware of the cluster at column `column` of `count` drives, with `scratch` for its
     /// descriptor chains.
     pub(crate) fn config(&self, scratch: u64, peers: [u64; 8], members: u8, column: usize, count: usize) -> Config {
-        Config {
+        Config::Channels {
             registers: rngd::PDMA_REGISTERS + (u64::from(self.entry) << 32),
             // The host retains rngd::PDMA_DESCRIPTORS bytes for the firmware's descriptor chains.
             descriptors: scratch,

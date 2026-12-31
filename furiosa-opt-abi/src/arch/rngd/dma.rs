@@ -4,24 +4,39 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::DEVICE_MEMORY;
 
-/// The PDMA engine the host lends one cluster's firmware: the runtime builds it per cluster and
-/// sends it in a DMA request, and the firmware's PDMA queue checks it before use.
+/// How one cluster's firmware drives the PDMA engine: the runtime builds it per cluster and sends
+/// it in a DMA request, and the firmware's PDMA queue checks it before use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "bincode", derive(bincode::Encode, bincode::Decode))]
-pub struct Config {
-    /// The PDMA register bank's address in the firmware's address space, 4-byte aligned.
-    pub registers: u64,
-    /// The device-memory address of the firmware's descriptor chains, one per channel, 64-byte
-    /// aligned.
-    pub descriptors: u64,
-    /// The PDMA channels this cluster owns, bit `n` for channel `n`.
-    pub channels: u8,
-    /// This chip's device memory as a PDMA address.
-    pub local: u64,
-    /// Each chip's device memory as a PDMA address, in rank order; zero past `members`.
-    pub peers: [u64; super::MAX_CHIPS as usize],
-    /// Chips the device spans, 1 to [`MAX_CHIPS`](super::MAX_CHIPS).
-    pub members: u8,
+pub enum Config {
+    /// The host lends the cluster PDMA channels, whose registers the firmware writes.
+    Channels {
+        /// The PDMA register bank's address in the firmware's address space, 4-byte aligned.
+        registers: u64,
+        /// The device-memory address of the firmware's descriptor chains, one per channel,
+        /// 64-byte aligned.
+        descriptors: u64,
+        /// The PDMA channels this cluster owns, bit `n` for channel `n`.
+        channels: u8,
+        /// This chip's device memory as a PDMA address.
+        local: u64,
+        /// Each chip's device memory as a PDMA address, in rank order; zero for this chip's own
+        /// and past `members`.
+        peers: [u64; super::MAX_CHIPS as usize],
+        /// Chips the device spans, 1 to [`MAX_CHIPS`](super::MAX_CHIPS).
+        members: u8,
+    },
+    /// The host lends none, and the SoC writes the registers for the cluster.
+    Soc {
+        /// The device-memory address of the SoC's completion rings, 4 KiB per PE, 64-byte aligned.
+        completions: u64,
+        /// The cluster's PEs, bit `n` for PE `n`.
+        pes: u8,
+        /// This chip's rank among `members`.
+        rank: u8,
+        /// Chips the device spans, 1 to [`MAX_CHIPS`](super::MAX_CHIPS).
+        members: u8,
+    },
 }
 
 /// DMA-only host mapping word: bit 63 tags it, bits 32..60 hold a 256-byte header offset,

@@ -122,6 +122,12 @@ impl Display for Ident {
     }
 }
 
+impl std::borrow::Borrow<str> for Ident {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl From<Ident> for &'static str {
     fn from(value: Ident) -> Self {
         value.0

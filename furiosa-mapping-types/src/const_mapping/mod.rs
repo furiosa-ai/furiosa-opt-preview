@@ -6,6 +6,8 @@
 
 pub use factor::Factor;
 
+use crate::PaddingKind;
+
 mod factor;
 mod relabel;
 
@@ -33,7 +35,7 @@ impl ConstMapping {
         Self::unit().push(factor)
     }
 
-    /// The factors, outermost first. None has the extent 1.
+    /// The factors, outermost first. Each adds elements to those inside it.
     pub const fn factors(&self) -> &[Factor] {
         self.factors.split_at(self.len).0
     }
@@ -46,10 +48,10 @@ impl ConstMapping {
     /// Elements of the mapping.
     pub const fn size(self) -> usize {
         let mut size = 1;
-        let mut i = 0;
-        while i < self.len {
-            size *= self.factors[i].extent();
-            i += 1;
+        let mut i = self.len;
+        while i > 0 {
+            i -= 1;
+            size = self.factors[i].end(size);
         }
         size
     }
@@ -79,53 +81,103 @@ impl ConstMapping {
         self
     }
 
+    /// The mapping, then padding up to `size` elements.
+    pub(crate) const fn pad(self, size: usize, kind: PaddingKind) -> Self {
+        Self::of(Factor::padding(kind, self.size(), size)).concat(self)
+    }
+
     /// The first `size` elements, or `None` where they are no product of digits: they end partway
     /// through the inner digits, or past the mapping.
     pub const fn try_prefix(self, size: usize) -> Option<Self> {
-        if size == 0 {
+        if size == 0 || self.size() == 0 {
             return None;
         }
         let mut prefix = Self::unit();
-        let mut rest = size;
+        let mut at = 1;
         let mut i = self.len;
-        while i > 0 && rest > 1 {
+        while i > 0 && at < size {
             i -= 1;
             let factor = self.factors[i];
-            let extent = if rest < factor.extent() { rest } else { factor.extent() };
-            if !rest.is_multiple_of(extent) || (factor.is_opaque() && extent < factor.extent()) {
+            let end = factor.end(at);
+            let stop = if size < end { size } else { end };
+            if stop < end && (factor.is_opaque() || (!factor.is_padding() && !stop.is_multiple_of(at))) {
                 return None;
             }
-            prefix = Self::of(factor.slice(1, extent)).concat(prefix);
-            rest /= extent;
+            prefix = Self::of(factor.slice(at, at, stop)).concat(prefix);
+            at = stop;
         }
-        if rest > 1 { None } else { Some(prefix) }
+        if at < size { None } else { Some(prefix) }
     }
 
     /// The mapping in an outer part and an inner one of `size` elements, or `None` where no digit
     /// splits there.
     pub const fn try_split_tail(self, size: usize) -> Option<(Self, Self)> {
-        if size == 0 || self.size() == 0 || !self.size().is_multiple_of(size) {
+        let (Some(inner), Some(outer)) = (self.try_prefix(size), self.try_outside(size)) else {
             return None;
+        };
+        // Padding that ends partway through `size` elements leaves the outer part no whole size.
+        if outer.size() * size == self.size() {
+            Some((outer, inner))
+        } else {
+            None
         }
-        let (mut outer, mut inner) = (Self::unit(), Self::unit());
-        let mut rest = size;
+    }
+
+    /// The mapping with its part `index` cut to the first `len` elements, then padding of `hole` up
+    /// to the whole part; `None` where `index` is no such part, or has fewer elements.
+    pub const fn tile(self, index: Self, len: usize, hole: PaddingKind) -> Option<Self> {
+        let size = index.size();
+        if size == 1 {
+            return if len == 1 { Some(self) } else { None };
+        }
+        let Some(window) = index.try_prefix(len) else {
+            return None;
+        };
+        let digit = index.factors[index.len - 1];
+        let mut start = 1;
         let mut i = self.len;
         while i > 0 {
             i -= 1;
             let factor = self.factors[i];
-            let extent = factor.extent();
-            if rest.is_multiple_of(extent) {
-                inner = Self::of(factor).concat(inner);
-                rest /= extent;
-            } else if extent.is_multiple_of(rest) && (rest == 1 || !factor.is_opaque()) {
-                inner = Self::of(factor.slice(1, rest)).concat(inner);
-                outer = Self::of(factor.slice(rest, extent)).concat(outer);
-                rest = 1;
-            } else {
-                return None;
+            if let (Factor::Axis { stride: step, .. }, Factor::Axis { stride, .. }) = (factor, digit)
+                && factor.same_axis(digit)
+                && stride.is_multiple_of(step)
+            {
+                let at = start * (stride / step);
+                if let (Some(inner), Some(part), Some(outer)) = (
+                    self.try_prefix(at),
+                    self.try_prefix(at * size),
+                    self.try_outside(at * size),
+                ) && part.eq(index.concat(inner))
+                {
+                    return Some(outer.concat(window.pad(size, hole)).concat(inner));
+                }
             }
+            start = factor.end(start);
         }
-        Some((outer, inner))
+        None
+    }
+
+    /// The factors outside the first `size` elements, where no digit is cut unevenly.
+    const fn try_outside(self, size: usize) -> Option<Self> {
+        let mut outer = Self::unit();
+        let mut at = 1;
+        let mut i = self.len;
+        while i > 0 {
+            i -= 1;
+            let factor = self.factors[i];
+            let end = factor.end(at);
+            if at >= size {
+                outer = Self::of(factor).concat(outer);
+            } else if end > size {
+                if !end.is_multiple_of(size) {
+                    return None;
+                }
+                outer = Self::of(factor.slice(at, size, end)).concat(outer);
+            }
+            at = end;
+        }
+        Some(outer)
     }
 
     /// The outermost digit of an axis.
@@ -196,12 +248,19 @@ impl ConstMapping {
         let Factor::Axis { stride, extent, .. } = factor else {
             let mut i = 0;
             while i < self.len {
-                let same_kind = match (self.factors[i], factor) {
-                    (Factor::Copies { .. }, Factor::Copies { .. }) => true,
-                    (Factor::Padding { kind: a, .. }, Factor::Padding { kind: b, .. }) => a as u8 == b as u8,
+                let as_large = match (self.factors[i], factor) {
+                    (Factor::Copies { extent: n }, Factor::Copies { extent }) => n >= extent,
+                    (
+                        Factor::Padding {
+                            kind: a,
+                            live: cells,
+                            extent: n,
+                        },
+                        Factor::Padding { kind: b, live, extent },
+                    ) => a as u8 == b as u8 && n * live >= extent * cells,
                     _ => false,
                 };
-                if same_kind && self.factors[i].extent() >= factor.extent() {
+                if as_large {
                     return true;
                 }
                 i += 1;
@@ -247,22 +306,33 @@ impl ConstMapping {
     }
 
     /// The outermost factors that are [`disjoint`](Self::disjoint) from `other`, and the rest.
+    /// Padding stays with the digits that its parts are made of.
     pub const fn split_leading_disjoint(self, other: Self) -> (Self, Self) {
+        let mut parts = (Self::unit(), self);
         let mut at = 0;
         while at < self.len && other.disjoint_factor(self.factors[at]) {
             at += 1;
+            let (outer, inner) = self.split_at(at);
+            if outer.size() * inner.size() == self.size() {
+                parts = (outer, inner);
+            }
         }
-        self.split_at(at)
+        parts
     }
 
     /// The factors outside the innermost ones that are [`disjoint`](Self::disjoint) from `other`,
-    /// and those.
+    /// and those. Padding stays with the digits that its parts are made of.
     pub const fn split_trailing_disjoint(self, other: Self) -> (Self, Self) {
+        let mut parts = (self, Self::unit());
         let mut at = self.len;
         while at > 0 && other.disjoint_factor(self.factors[at - 1]) {
             at -= 1;
+            let (outer, inner) = self.split_at(at);
+            if outer.size() * inner.size() == self.size() {
+                parts = (outer, inner);
+            }
         }
-        self.split_at(at)
+        parts
     }
 
     const fn disjoint_factor(self, factor: Factor) -> bool {
@@ -305,7 +375,7 @@ impl ConstMapping {
 
     /// The mapping `m![self, factor]`.
     const fn push(mut self, factor: Factor) -> Self {
-        if factor.extent() == 1 {
+        if factor.is_unit() {
             return self;
         }
         if self.len > 0

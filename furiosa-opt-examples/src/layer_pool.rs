@@ -18,10 +18,8 @@ pub fn forward(
     output: &mut HbmTensor<bf16, Chip, m![Layers, Key, Width]>,
 ) {
     for layer in 0..count.extent::<m![Layers]>() {
-        let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> = values
-            .view()
-            .tile::<m![Layers], 1, m![Layers = 1 # Layers, Key, Width]>(layer)
-            .to_dm(&mut device.tdma);
+        let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> =
+            values.view().tile::<m![Layers], 1>(layer).to_dm(&mut device.tdma);
         pools
             .scatter::<m![1], m![1 # 2, 1 # 256, Width]>()
             .entry(layer * Entries::SIZE)
@@ -33,12 +31,8 @@ pub fn forward(
             .by_byte_offsets(indices)
             .prefix::<m![Key], _>(lengths, 0)
             .to_dm(&mut device.tdma);
-        rows.view().to_hbm_view(
-            &mut device.tdma,
-            output
-                .view_mut()
-                .tile::<m![Layers], 1, m![Layers = 1 #{!} Layers, Key, Width]>(layer),
-        );
+        rows.view()
+            .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Layers], 1>(layer));
     }
 }
 
@@ -57,10 +51,8 @@ pub fn unrolled(
     #[unroll]
     for layer in 0..Layers::SIZE {
         if layer < count {
-            let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> = values
-                .view()
-                .tile::<m![Layers], 1, m![Layers = 1 # Layers, Key, Width]>(layer)
-                .to_dm(&mut device.tdma);
+            let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> =
+                values.view().tile::<m![Layers], 1>(layer).to_dm(&mut device.tdma);
             pools
                 .scatter::<m![1], m![1 # 2, 1 # 256, Width]>()
                 .entry(layer * Entries::SIZE)
@@ -72,12 +64,8 @@ pub fn unrolled(
                 .by_byte_offsets(indices)
                 .prefix::<m![Key], _>(lengths, 0)
                 .to_dm(&mut device.tdma);
-            rows.view().to_hbm_view(
-                &mut device.tdma,
-                output
-                    .view_mut()
-                    .tile::<m![Layers], 1, m![Layers = 1 #{!} Layers, Key, Width]>(layer),
-            );
+            rows.view()
+                .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Layers], 1>(layer));
         }
     }
 }

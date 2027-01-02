@@ -23,10 +23,8 @@ pub fn copy_live_grid(
     for outer in 0..outers.extent::<m![Outer]>() {
         for inner in 0..inners.extent::<m![Inner]>() {
             let tile = outer * Inner::SIZE + inner;
-            let source = input.view().tile::<m![Wide], 512, m![Wide = 512 # 8192]>(tile * 512);
-            let destination = output
-                .view_mut()
-                .tile::<m![Wide], 512, m![Wide = 512 #{!} 8192]>(tile * 512);
+            let source = input.view().tile::<m![Wide], 512>(tile * 512);
+            let destination = output.view_mut().tile::<m![Wide], 512>(tile * 512);
             source.to_hbm_view(&mut context.tdma, destination);
         }
     }

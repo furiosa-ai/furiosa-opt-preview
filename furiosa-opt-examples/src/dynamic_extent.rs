@@ -22,10 +22,8 @@ pub fn copy_live_tiles(
 ) -> HbmTensor<bf16, Chip, m![Wide]> {
     let mut output = HbmTensor::<bf16, Chip, m![Wide]>::new();
     for tile in 0..live.extent::<m![Live]>() {
-        let source = input.view().tile::<m![Wide], 512, m![Wide = 512 # 8192]>(tile * 512);
-        let destination = output
-            .view_mut()
-            .tile::<m![Wide], 512, m![Wide = 512 #{!} 8192]>(tile * 512);
+        let source = input.view().tile::<m![Wide], 512>(tile * 512);
+        let destination = output.view_mut().tile::<m![Wide], 512>(tile * 512);
         source.to_hbm_view(&mut context.tdma, destination);
     }
     output
@@ -46,16 +44,12 @@ pub fn copy_live_tiles_per_row(
     output: &mut HbmTensor<bf16, Chip, m![Wide]>,
 ) {
     for row in 0..rows.extent::<m![Rows]>() {
-        let held: DmTensor<i32, Chip, m![1 # 2], m![1 # 256], m![Access]> = live
-            .view()
-            .tile::<m![Rows], 1, m![1 # 4, Access]>(row)
-            .to_dm(&mut context.tdma);
+        let held: DmTensor<i32, Chip, m![1 # 2], m![1 # 256], m![Access]> =
+            live.view().tile::<m![Rows], 1>(row).to_dm(&mut context.tdma);
         let held: HbmTensor<i32, Chip, m![Access]> = held.to_hbm(&mut context.tdma);
         for tile in 0..held.extent::<m![Live]>() {
-            let source = input.view().tile::<m![Wide], 512, m![Wide = 512 # 8192]>(tile * 512);
-            let destination = output
-                .view_mut()
-                .tile::<m![Wide], 512, m![Wide = 512 #{!} 8192]>(tile * 512);
+            let source = input.view().tile::<m![Wide], 512>(tile * 512);
+            let destination = output.view_mut().tile::<m![Wide], 512>(tile * 512);
             source.to_hbm_view(&mut context.tdma, destination);
         }
     }
@@ -74,13 +68,8 @@ pub fn copy_remaining(
     for tile in 1..count.extent::<m![Live]>() {
         input
             .view()
-            .tile::<m![Wide], 512, m![Wide = 512 # 8192]>(tile * 512)
-            .to_hbm_view(
-                &mut device.tdma,
-                output
-                    .view_mut()
-                    .tile::<m![Wide], 512, m![Wide = 512 #{!} 8192]>(tile * 512),
-            );
+            .tile::<m![Wide], 512>(tile * 512)
+            .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Wide], 512>(tile * 512));
     }
 }
 
@@ -95,13 +84,8 @@ pub fn copy_remaining_control(
     for tile in 1..count.extent::<m![Live]>() {
         input
             .view()
-            .tile::<m![Wide], 512, m![Wide = 512 # 8192]>(tile * 512)
-            .to_hbm_view(
-                &mut device.tdma,
-                output
-                    .view_mut()
-                    .tile::<m![Wide], 512, m![Wide = 512 #{!} 8192]>(tile * 512),
-            );
+            .tile::<m![Wide], 512>(tile * 512)
+            .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Wide], 512>(tile * 512));
     }
 }
 
@@ -115,12 +99,8 @@ pub fn copy_strided_rows(
 ) {
     let stride = stride.extent::<m![2]>();
     for row in 0..2 {
-        let source = input
-            .view()
-            .tile::<m![Layers], 1, m![Layers = 1 # Layers, Wide]>(row * stride);
-        let destination = output
-            .view_mut()
-            .tile::<m![Layers], 1, m![Layers = 1 #{!} Layers, Wide]>(row);
+        let source = input.view().tile::<m![Layers], 1>(row * stride);
+        let destination = output.view_mut().tile::<m![Layers], 1>(row);
         source.to_hbm_view(&mut context.tdma, destination);
     }
 }

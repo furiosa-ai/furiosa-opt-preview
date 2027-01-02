@@ -14,8 +14,8 @@ pub fn tile_simple(
     let mut output = HbmTensor::<i8, m![1], m![B, A]>::new();
     for b in 0..32 {
         // TODO: replace with <m![B]>::SIZE
-        let input_slice = input.tile::<m![B], 1, m![A, 1 # 32]>(b);
-        let output_slice = output.view_mut().tile::<m![B], 1, m![1 #{!} 32, A]>(b);
+        let input_slice = input.tile::<m![B], 1>(b);
+        let output_slice = output.view_mut().tile::<m![B], 1>(b);
         input_slice.to_hbm_view(&mut device.tdma, output_slice);
     }
     output
@@ -39,8 +39,8 @@ pub fn tile_computed_offset(
     for g in 0..GROUPS {
         for j in 0..(GROUP / WINDOW) {
             let b = g * GROUP + j * WINDOW;
-            let input_col = input.view().tile::<m![B], 8, m![B = 8 # 32]>(b);
-            let scratch_col = scratch.view_mut().tile::<m![B], 8, m![B = 8 #{!} 32]>(b);
+            let input_col = input.view().tile::<m![B], 8>(b);
+            let scratch_col = scratch.view_mut().tile::<m![B], 8>(b);
             input_col.to_dm_view(&mut device.tdma, scratch_col);
         }
     }
@@ -63,7 +63,7 @@ type Slice = m![1 # 256];
 #[device(chip = 1, pe = 4)]
 pub fn tile_window_commit(device: &mut Device, input: &HbmTensor<f32, Chip, m![D]>) -> HbmTensor<f32, Chip, m![D]> {
     let tensor: DmTensor<f32, Chip, Cluster, Slice, m![D]> = input.to_dm(&mut device.tdma);
-    let tile_one = tensor.view().tile::<m![D], 32, m![D = 32 # 64]>(0);
+    let tile_one = tensor.view().tile::<m![D], 32>(0);
 
     let mut result: DmTensor<f32, Chip, Cluster, Slice, m![D]> = DmTensor::new();
 
@@ -74,7 +74,7 @@ pub fn tile_window_commit(device: &mut Device, input: &HbmTensor<f32, Chip, m![D
         .fetch_cast::<f32>()
         .collect::<m![D = 32 / 8], m![D = 32 % 8]>()
         .commit_trim::<m![D = 32 % 8]>()
-        .commit_view(result.view_mut().tile::<m![D], 32, m![D = 32 #{!} 64]>(32));
+        .commit_view(result.view_mut().tile::<m![D], 32>(32));
 
     result.to_hbm(&mut device.tdma)
 }
@@ -90,8 +90,8 @@ pub fn tile_view_in_loop(
 ) -> HbmTensor<i8, m![1], m![B, A]> {
     let mut output = HbmTensor::<i8, m![1], m![B, A]>::new();
     for b in 0..32 {
-        let input_slice = input.view().tile::<m![B], 1, m![A, 1 # 32]>(b);
-        let output_slice = output.view_mut().tile::<m![B], 1, m![1 #{!} 32, A]>(b);
+        let input_slice = input.view().tile::<m![B], 1>(b);
+        let output_slice = output.view_mut().tile::<m![B], 1>(b);
         input_slice.to_hbm_view(&mut device.tdma, output_slice);
     }
     output
@@ -124,18 +124,15 @@ pub fn tile_view_in_nested_loop(
         // Outer-index tile: a 16-wide `B`-group selected by the enclosing loop var `g`. Its
         // `tile` takes `&self`, so the inner loop can re-slice it every iteration; the index
         // operand it carries (`g`) is allocated in the enclosing loop scope.
-        let in_group = input.view().tile::<m![B / 16], 1, m![A, 1 # 2, B % 16]>(g);
+        let in_group = input.view().tile::<m![B / 16], 1>(g);
         for h in 0..16 {
             // Inner-index tile of the outer-index view: the read tensor's index operand (`h`)
             // is inner-local, but its `table` traces back through `in_group` to the outer `g`.
-            let in_col = in_group.tile::<m![B % 16], 1, m![A, 1 # 32]>(h);
+            let in_col = in_group.tile::<m![B % 16], 1>(h);
             // The write side re-slices `output` by the same outer group index `g` and inner
             // column index `h`; the outer `g` view is rebuilt here (the mutable `tile` consumes
             // its receiver) but still references the enclosing `g` index tensor.
-            let out_col = output
-                .view_mut()
-                .tile::<m![B / 16], 1, m![A, 1 #{!} 2, B % 16]>(g)
-                .tile::<m![B % 16], 1, m![A, 1 #{!} 32]>(h);
+            let out_col = output.view_mut().tile::<m![B / 16], 1>(g).tile::<m![B % 16], 1>(h);
             in_col.to_hbm_view(&mut device.tdma, out_col);
         }
     }
@@ -146,7 +143,7 @@ pub fn tile_view_in_nested_loop(
 /// T1 pattern that VISA -> LIR lowering must keep visible past the loop op.
 ///
 /// Copies `input[B, D]` to `output[B, D]` one `D`-chunk per iteration. Each
-/// `output.view_mut().tile::<m![D / 16], 1, m![B, 1 #{!} 4, D % 16]>(i)` is a
+/// `output.view_mut().tile::<m![D / 16], 1>(i)` is a
 /// chunked write tile whose strided `D_16` chunk-index axis is absent from the
 /// contiguous output shape, so lowering must materialize it (`split_chunk_index_axis`).
 /// The write tile is a loop-body-local tensor whose writeback resolves against the
@@ -160,8 +157,8 @@ pub fn tile_chunked_output(
 ) -> HbmTensor<i8, m![1], m![B, D]> {
     let mut output = HbmTensor::<i8, m![1], m![B, D]>::new();
     for i in 0..4 {
-        let input_slice = input.view().tile::<m![D / 16], 1, m![B, 1 # 4, D % 16]>(i);
-        let output_slice = output.view_mut().tile::<m![D / 16], 1, m![B, 1 #{!} 4, D % 16]>(i);
+        let input_slice = input.view().tile::<m![D / 16], 1>(i);
+        let output_slice = output.view_mut().tile::<m![D / 16], 1>(i);
         input_slice.to_hbm_view(&mut device.tdma, output_slice);
     }
     output
@@ -176,8 +173,8 @@ pub fn tile_unit_axis(
     input: &HbmTensor<i8, m![1], m![One, B, D]>,
 ) -> HbmTensor<i8, m![1], m![One, B, D]> {
     let mut output = HbmTensor::<i8, m![1], m![One, B, D]>::new();
-    let input_slice = input.view().tile::<m![One], 1, m![1, B, D]>(0);
-    let output_slice = output.view_mut().tile::<m![One], 1, m![1, B, D]>(0);
+    let input_slice = input.view().tile::<m![One], 1>(0);
+    let output_slice = output.view_mut().tile::<m![One], 1>(0);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
     output
 }
@@ -189,16 +186,16 @@ pub fn tile_with_larger_than_one_1(
 ) -> HbmTensor<bf16, Chip, m![L, A]> {
     let mut output = HbmTensor::<bf16, Chip, m![L, A]>::new();
 
-    let input_slice = up_weight.view().tile::<m![L], 256, m![L = 256 # 768, A]>(0);
-    let output_slice = output.view_mut().tile::<m![L], 256, m![L = 256 #{!} 768, A]>(2);
+    let input_slice = up_weight.view().tile::<m![L], 256>(0);
+    let output_slice = output.view_mut().tile::<m![L], 256>(2);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 
-    let input_slice = up_weight.view().tile::<m![L], 256, m![L = 256 # 768, A]>(1);
-    let output_slice = output.view_mut().tile::<m![L], 256, m![L = 256 #{!} 768, A]>(1);
+    let input_slice = up_weight.view().tile::<m![L], 256>(1);
+    let output_slice = output.view_mut().tile::<m![L], 256>(1);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 
-    let input_slice = up_weight.view().tile::<m![L], 256, m![L = 256 # 768, A]>(2);
-    let output_slice = output.view_mut().tile::<m![L], 256, m![L = 256 #{!} 768, A]>(0);
+    let input_slice = up_weight.view().tile::<m![L], 256>(2);
+    let output_slice = output.view_mut().tile::<m![L], 256>(0);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 
     output
@@ -206,9 +203,7 @@ pub fn tile_with_larger_than_one_1(
 
 #[device(chip = 1)]
 pub fn tile_with_larger_than_one_2(device: &mut Device, up_weight: &HbmTensor<bf16, Chip, m![L, A]>) {
-    let up_weight = up_weight
-        .view()
-        .tile::<m![L / 256], 2, m![L / 256 = 2 # 3, L %  256, A]>(1);
+    let up_weight = up_weight.view().tile::<m![L / 256], 2>(1);
 }
 
 /// Swaps the disjoint 256-wide `L`-chunks `[0, 256)` and `[256, 512)` via a tile window > 1,
@@ -228,16 +223,16 @@ pub fn tile_size_gt1_chunk_swap(
 ) -> HbmTensor<bf16, Chip, m![L, A]> {
     let mut output = HbmTensor::<bf16, Chip, m![L, A]>::new();
 
-    let input_slice = input.view().tile::<m![L], 256, m![L = 256 # 768, A]>(0);
-    let output_slice = output.view_mut().tile::<m![L], 256, m![L = 256 #{!} 768, A]>(256);
+    let input_slice = input.view().tile::<m![L], 256>(0);
+    let output_slice = output.view_mut().tile::<m![L], 256>(256);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 
-    let input_slice = input.view().tile::<m![L], 256, m![L = 256 # 768, A]>(256);
-    let output_slice = output.view_mut().tile::<m![L], 256, m![L = 256 #{!} 768, A]>(0);
+    let input_slice = input.view().tile::<m![L], 256>(256);
+    let output_slice = output.view_mut().tile::<m![L], 256>(0);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 
-    let input_slice = input.view().tile::<m![L], 256, m![L = 256 # 768, A]>(512);
-    let output_slice = output.view_mut().tile::<m![L], 256, m![L = 256 #{!} 768, A]>(512);
+    let input_slice = input.view().tile::<m![L], 256>(512);
+    let output_slice = output.view_mut().tile::<m![L], 256>(512);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 
     output
@@ -254,10 +249,8 @@ pub fn tile_size_gt1_chunk_swap(
 pub fn tile_inner_digit(device: &mut Device, input: &HbmTensor<bf16, Chip, m![L]>) -> HbmTensor<bf16, Chip, m![L]> {
     let mut output = HbmTensor::<bf16, Chip, m![L]>::new();
 
-    let input_window = input.view().tile::<m![L % 96], 2, m![L / 96, L % 96 = 2 # 96]>(0);
-    let output_window = output
-        .view_mut()
-        .tile::<m![L % 96], 2, m![L / 96, L % 96 = 2 #{!} 96]>(4);
+    let input_window = input.view().tile::<m![L % 96], 2>(0);
+    let output_window = output.view_mut().tile::<m![L % 96], 2>(4);
     input_window.to_hbm_view(&mut device.tdma, output_window);
 
     output
@@ -272,10 +265,8 @@ pub fn tile_inner_digit_single(
 ) -> HbmTensor<bf16, Chip, m![L]> {
     let mut output = HbmTensor::<bf16, Chip, m![L]>::new();
 
-    let input_cell = input.view().tile::<m![L % 96], 1, m![L / 96, L % 96 = 1 # 96]>(3);
-    let output_cell = output
-        .view_mut()
-        .tile::<m![L % 96], 1, m![L / 96, L % 96 = 1 #{!} 96]>(7);
+    let input_cell = input.view().tile::<m![L % 96], 1>(3);
+    let output_cell = output.view_mut().tile::<m![L % 96], 1>(7);
     input_cell.to_hbm_view(&mut device.tdma, output_cell);
 
     output
@@ -297,7 +288,7 @@ pub mod dm_inner_digit {
         for k in 0..60 {
             let down_weight_packed: DmTensor<f4e2m1, Chip, Cluster, DownRows, m![H % 120 = 2, L]> = down_weight_packed
                 .view()
-                .tile::<m![H % 120], 2, m![H / 120, H % 120 = 2 # 120, L]>(2 * k)
+                .tile::<m![H % 120], 2>(2 * k)
                 .to_dm(&mut device.tdma);
         }
     }
@@ -318,16 +309,13 @@ pub mod dm_bottom_padding {
         updates: &HbmTensor<f4e2m1, Chip, m![P, R, L]>,
         initial: &HbmTensor<f4e2m1, Chip, m![P, R, L]>,
     ) -> HbmTensor<f4e2m1, Chip, m![P, R, L]> {
-        let updates: DmTensor<f4e2m1, Chip, Cluster, Slice, m![R = 2, L]> = updates
-            .view()
-            .tile::<m![R], 2, m![P, R = 2 # 4, L]>(0)
-            .to_dm(&mut device.tdma);
+        let updates: DmTensor<f4e2m1, Chip, Cluster, Slice, m![R = 2, L]> =
+            updates.view().tile::<m![R], 2>(0).to_dm(&mut device.tdma);
         let mut output: DmTensor<f4e2m1, Chip, Cluster, Slice, m![R, L]> = initial.to_dm(&mut device.tdma);
 
-        updates.view().to_dm_view(
-            &mut device.tdma,
-            output.view_mut().tile::<m![R], 2, m![R = 2 #{!} 4, L]>(0),
-        );
+        updates
+            .view()
+            .to_dm_view(&mut device.tdma, output.view_mut().tile::<m![R], 2>(0));
 
         output.to_hbm(&mut device.tdma)
     }

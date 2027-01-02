@@ -32,7 +32,7 @@ use crate::runtime::{
     Prepared, Region, Returned, Submitted, Work,
 };
 use crate::scalar::*;
-use crate::tensor::view::Tiled;
+use crate::tensor::view::{Tiled, assert_valid_derivation};
 use crate::tensor::*;
 
 /// Address.
@@ -882,18 +882,11 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorView<'l, D,
 
     /// Creates immutable views by splitting along a tile expression.
     #[primitive(HbmTensorView::tile)]
-    pub fn tile<Index: M, const LEN: usize, Element2: M>(
+    pub fn tile<Index: M, const LEN: usize>(
         &self,
         start: usize,
-    ) -> HbmTensorView<'l, D, Chip, Element2, B, Chips> {
-        config_tile(TileInput {
-            index: Index::to_value(),
-            element: Element::to_value(),
-            expected: Element2::to_value(),
-            len: LEN,
-            hole_fill: PaddingKind::Top,
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
+    ) -> HbmTensorView<'l, D, Chip, Tiled<Index, Element, LEN, { PaddingKind::Top }>, B, Chips> {
+        assert_valid_derivation::<Tiled<Index, Element, LEN, { PaddingKind::Top }>>();
         HbmTensorView {
             inner: View {
                 inner: self.inner.inner.clone(),
@@ -1140,18 +1133,11 @@ impl<'l, D: Scalar, Chip: M, Element: M, B: Backend, Chips> HbmTensorViewMut<'l,
 
     /// Creates mutable views by splitting along a tile expression.
     #[primitive(HbmTensorViewMut::tile)]
-    pub fn tile<Index: M, const LEN: usize, Element2: M>(
+    pub fn tile<Index: M, const LEN: usize>(
         self,
         start: usize,
-    ) -> HbmTensorViewMut<'l, D, Chip, Element2, B, Chips> {
-        config_tile(TileInput {
-            index: Index::to_value(),
-            element: Element::to_value(),
-            expected: Element2::to_value(),
-            len: LEN,
-            hole_fill: PaddingKind::Bottom,
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
+    ) -> HbmTensorViewMut<'l, D, Chip, Tiled<Index, Element, LEN, { PaddingKind::Bottom }>, B, Chips> {
+        assert_valid_derivation::<Tiled<Index, Element, LEN, { PaddingKind::Bottom }>>();
         HbmTensorViewMut {
             inner: View {
                 inner: self.inner.inner,
@@ -1764,7 +1750,7 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
                 SliceIndexing::PerChip => {
                     let selected = self
                         .chip_tile_derived::<Chip, 1>(target)
-                        .slice_axis::<AxisToSlice>(*slice_idx);
+                        .tile::<AxisToSlice, 1>(*slice_idx);
                     sliced
                         .view_mut()
                         .chip_tile_derived::<Chip, 1>(target)
@@ -1774,7 +1760,7 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
                 SliceIndexing::PerCluster => {
                     let selected = self
                         .cluster_tile_derived::<Cluster, 1>(target)
-                        .slice_axis::<AxisToSlice>(*slice_idx);
+                        .tile::<AxisToSlice, 1>(*slice_idx);
                     sliced
                         .view_mut()
                         .cluster_tile_derived::<Cluster, 1>(target)
@@ -1796,15 +1782,6 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
                 .inner
                 .clone()
                 .retile_factor::<Identity, Chip, Index, _>(start, LEN, PaddingKind::Top),
-        }
-    }
-
-    pub(crate) fn slice_axis<AxisToSlice: M>(
-        &self,
-        start: usize,
-    ) -> DmTensorView<'l, D, Chip, Cluster, Slice, Tiled<AxisToSlice, Element, 1, { PaddingKind::Top }>, B> {
-        DmTensorView {
-            inner: self.inner.retile::<AxisToSlice, _>(start, 1),
         }
     }
 
@@ -1863,18 +1840,11 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
 
     /// Creates immutable views by splitting along a tile expression over Element.
     #[primitive(DmTensorView::tile)]
-    pub fn tile<Index: M, const LEN: usize, Element2: M>(
+    pub fn tile<Index: M, const LEN: usize>(
         &self,
         start: usize,
-    ) -> DmTensorView<'l, D, Chip, Cluster, Slice, Element2, B> {
-        config_tile(TileInput {
-            index: Index::to_value(),
-            element: Element::to_value(),
-            expected: Element2::to_value(),
-            len: LEN,
-            hole_fill: PaddingKind::Top,
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
+    ) -> DmTensorView<'l, D, Chip, Cluster, Slice, Tiled<Index, Element, LEN, { PaddingKind::Top }>, B> {
+        assert_valid_derivation::<Tiled<Index, Element, LEN, { PaddingKind::Top }>>();
         let inner = self.inner.retile::<Index, _>(start, LEN);
         DmTensorView { inner }
     }
@@ -2074,18 +2044,11 @@ impl<'l, D: Scalar, Chip: M, Cluster: M, Slice: M, Element: M, B: Backend>
 
     /// Creates mutable views by splitting along a tile expression over Element.
     #[primitive(DmTensorViewMut::tile)]
-    pub fn tile<Index: M, const LEN: usize, Element2: M>(
+    pub fn tile<Index: M, const LEN: usize>(
         self,
         start: usize,
-    ) -> DmTensorViewMut<'l, D, Chip, Cluster, Slice, Element2, B> {
-        config_tile(TileInput {
-            index: Index::to_value(),
-            element: Element::to_value(),
-            expected: Element2::to_value(),
-            len: LEN,
-            hole_fill: PaddingKind::Bottom,
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
+    ) -> DmTensorViewMut<'l, D, Chip, Cluster, Slice, Tiled<Index, Element, LEN, { PaddingKind::Bottom }>, B> {
+        assert_valid_derivation::<Tiled<Index, Element, LEN, { PaddingKind::Bottom }>>();
         let inner = self.inner.retile::<Index, _>(start, LEN);
         DmTensorViewMut { inner }
     }
@@ -2404,7 +2367,7 @@ mod tests {
         let tensor = HbmTensor::<i32, m![1], m![X], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
         // SAFETY: eight consecutive cells become four consecutive pairs, with no data movement.
         let view = unsafe { tensor.view().reshape::<m![1], m![A, B]>() };
-        let got = view.tile::<m![A], 1, m![A = 1 # 4, B]>(1).into_vec();
+        let got = view.tile::<m![A], 1>(1).into_vec();
         assert_eq!(&got[..2], &[2, 3]);
     }
 
@@ -2416,10 +2379,9 @@ mod tests {
         let mut tensor = HbmTensor::<i32, m![1], m![X], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
         // SAFETY: eight consecutive cells become four consecutive pairs, with no data movement.
         let view = unsafe { tensor.view_mut().reshape::<m![1], m![A, B]>() };
-        view.tile::<m![A], 1, m![A = 1 #{!} 4, B]>(1)
-            .write(&device.tdma, |mut dst| {
-                dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([20, 30]).view(), false);
-            });
+        view.tile::<m![A], 1>(1).write(&device.tdma, |mut dst| {
+            dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([20, 30]).view(), false);
+        });
         assert_eq!(tensor.load().into_vec(), [0, 1, 20, 30, 4, 5, 6, 7]);
     }
 
@@ -2432,11 +2394,11 @@ mod tests {
         tensor
             .view_mut()
             .relabel::<m![1], m![A, B]>()
-            .tile::<m![A], 1, m![A = 1 #{!} 4, B]>(1)
+            .tile::<m![A], 1>(1)
             .write(&device.tdma, |mut dst| {
                 dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([20, 30]).view(), false);
             });
-        let tile = tensor.view().tile::<m![X / 2], 1, m![X / 2 = 1 # 4, X % 2]>(1);
+        let tile = tensor.view().tile::<m![X / 2], 1>(1);
         let tile = tile.relabel::<m![1], m![A = 1 # 4, B]>().into_vec();
         assert_eq!(&tile[..2], &[20, 30]);
         let tensor = tensor.relabel::<m![1], m![A, B]>();
@@ -2455,14 +2417,12 @@ mod tests {
         axes![A = 4, B = 4, C = 2, Lane = 64];
         let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
         let mut tensor = HbmTensor::<i32, m![1], m![A, B], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..16));
-        let tile = tensor.view().tile::<m![A], 2, m![A = 2 # 4, B]>(2);
-        let row = tile
-            .relabel::<m![1], m![C # 4, B]>()
-            .tile::<m![C], 1, m![C = 1 # 4, B]>(1);
+        let tile = tensor.view().tile::<m![A], 2>(2);
+        let row = tile.relabel::<m![1], m![C # 4, B]>().tile::<m![C], 1>(1);
         assert_eq!(row.into_vec()[..4], [12, 13, 14, 15]);
-        let tile = tensor.view_mut().tile::<m![A], 2, m![A = 2 #{!} 4, B]>(2);
+        let tile = tensor.view_mut().tile::<m![A], 2>(2);
         tile.relabel::<m![1], m![C #{!} 4, B]>()
-            .tile::<m![C], 1, m![C = 1 #{!} 4, B]>(1)
+            .tile::<m![C], 1>(1)
             .write(&device.tdma, |mut dst| {
                 dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([-1, -2, -3, -4]).view(), false);
             });
@@ -2470,20 +2430,54 @@ mod tests {
         assert_eq!(tensor.load().into_vec(), want);
 
         let mut tensor = DmTensor::<i32, m![1], m![1], m![Lane], m![A, B], Cpu>::from_parts(Tensor::from_vec(0..1024));
-        let tile = tensor.view().tile::<m![A], 2, m![A = 2 # 4, B]>(2);
+        let tile = tensor.view().tile::<m![A], 2>(2);
         let row = tile
             .relabel::<m![1], m![1], m![Lane], m![C # 4, B]>()
-            .tile::<m![C], 1, m![C = 1 # 4, B]>(1);
+            .tile::<m![C], 1>(1);
         let row: Tensor<i32, m![Lane, B], Cpu> = row.inner.read().transpose(false);
         let last: Vec<_> = (0..1024).filter(|at| at % 16 >= 12).collect();
         assert_eq!(row.into_vec(), last);
-        let tile = tensor.view_mut().tile::<m![A], 2, m![A = 2 #{!} 4, B]>(2);
+        let tile = tensor.view_mut().tile::<m![A], 2>(2);
         let mut row = tile
             .relabel::<m![1], m![1], m![Lane], m![C #{!} 4, B]>()
-            .tile::<m![C], 1, m![C = 1 #{!} 4, B]>(1);
+            .tile::<m![C], 1>(1);
         let zeros = Tensor::<i32, m![Lane, B], Cpu>::zeroed();
         row.inner.transpose(zeros.view(), false);
         let want: Vec<_> = (0..1024).map(|at| if at % 16 >= 12 { 0 } else { at }).collect();
+        assert_eq!(tensor.inner.into_vec(), want);
+    }
+
+    /// A tile of no divisor of its axis takes another name too, to read and to write.
+    #[test]
+    fn relabels_an_uneven_tile() {
+        axes![A = 8, B = 2, Three = 3, Lane = 64];
+        let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
+        let mut tensor = HbmTensor::<i32, m![1], m![A, B], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..16));
+        let tile = tensor.view().tile::<m![A], 3>(5).relabel::<m![1], m![Three # 8, B]>();
+        assert_eq!(tile.tile::<m![Three # 8], 1>(2).into_vec()[..2], [14, 15]);
+        let tile = tensor.view_mut().tile::<m![A], 3>(5);
+        tile.relabel::<m![1], m![Three #{!} 8, B]>()
+            .tile::<m![Three #{!} 8], 1>(1)
+            .write(&device.tdma, |mut dst| {
+                dst.transpose(Tensor::<i32, m![B], Cpu>::from_vec([-1, -2]).view(), false);
+            });
+        let want: Vec<_> = (0..12).chain([-1, -2, 14, 15]).collect();
+        assert_eq!(tensor.load().into_vec(), want);
+
+        let mut tensor = DmTensor::<i32, m![1], m![1], m![Lane], m![A, B], Cpu>::from_parts(Tensor::from_vec(0..1024));
+        let tile = tensor.view().tile::<m![A], 3>(5);
+        let row = tile
+            .relabel::<m![1], m![1], m![Lane], m![Three # 8, B]>()
+            .tile::<m![Three # 8], 1>(2);
+        let row: Tensor<i32, m![Lane, B], Cpu> = row.inner.read().transpose(false);
+        assert_eq!(row.into_vec(), (0..1024).filter(|at| at % 16 >= 14).collect::<Vec<_>>());
+        let tile = tensor.view_mut().tile::<m![A], 3>(5);
+        let mut row = tile
+            .relabel::<m![1], m![1], m![Lane], m![Three #{!} 8, B]>()
+            .tile::<m![Three #{!} 8], 1>(2);
+        let zeros = Tensor::<i32, m![Lane, B], Cpu>::zeroed();
+        row.inner.transpose(zeros.view(), false);
+        let want: Vec<_> = (0..1024).map(|at| if at % 16 >= 14 { 0 } else { at }).collect();
         assert_eq!(tensor.inner.into_vec(), want);
     }
 
@@ -2493,15 +2487,12 @@ mod tests {
     fn relabels_a_view_of_another_extent() {
         axes![A = 8, B = 2, C = 4, Lane = 64];
         let tensor = DmTensor::<i32, m![1], m![1], m![Lane], m![A, B], Cpu>::from_parts(Tensor::from_vec(0..1024));
-        let live = tensor
-            .view()
-            .tile::<m![A], 4, m![A = 4 # 8, B]>(4)
-            .unpad::<m![A = 4, B]>();
+        let live = tensor.view().tile::<m![A], 4>(4).unpad::<m![A = 4, B]>();
         let half = |slice| (slice * 16 + 8)..(slice + 1) * 16;
         let want: Vec<_> = (0..64).flat_map(half).collect();
         let renamed = live.clone().relabel::<m![1], m![1], m![Lane], m![C, B]>();
         assert_eq!(renamed.inner.clone().read().into_vec(), want);
-        let row = renamed.tile::<m![C], 1, m![C = 1 # 4, B]>(3);
+        let row = renamed.tile::<m![C], 1>(3);
         let row: Tensor<i32, m![Lane, B], Cpu> = row.inner.read().transpose(false);
         assert_eq!(
             row.into_vec(),
@@ -2510,7 +2501,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        let pair = tensor.view().tile::<m![A], 1, m![A = 1 # 8, B]>(3).unpad::<m![1, B]>();
+        let pair = tensor.view().tile::<m![A], 1>(3).unpad::<m![1, B]>();
         let pair = pair.relabel::<m![1], m![1], m![Lane], m![A = 2]>();
         let want: Vec<_> = (0..64).flat_map(|slice| [slice * 16 + 6, slice * 16 + 7]).collect();
         assert_eq!(pair.inner.read().into_vec(), want);
@@ -2521,7 +2512,7 @@ mod tests {
             .view()
             .pad::<m![C # 8, B]>()
             .relabel::<m![1], m![A = 4 # 8, B]>()
-            .tile::<m![A = 4], 1, m![A = 1 # 8, B]>(3);
+            .tile::<m![A = 4], 1>(3);
         assert_eq!(row.into_vec()[..2], [6, 7]);
     }
 
@@ -2547,7 +2538,7 @@ mod tests {
         // SAFETY: both reshapes preserve the order of the eight cells.
         let view = unsafe { tensor.view().reshape::<m![1], m![A, B]>().reshape::<m![1], m![A, C]>() };
         // SAFETY: the selected pair is contiguous, and neither alias is written.
-        let alias = unsafe { view.tile::<m![A], 1, m![A = 1 # 4, C]>(1).alias::<m![1], m![C]>() };
+        let alias = unsafe { view.tile::<m![A], 1>(1).alias::<m![1], m![C]>() };
         assert_eq!(alias.load().into_vec(), [2, 3]);
     }
 
@@ -2559,7 +2550,7 @@ mod tests {
         let tensor = HbmTensor::<i32, m![1], m![X], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
         // SAFETY: eight consecutive cells become four consecutive pairs.
         let view = unsafe { tensor.view().reshape::<m![1], m![A, B]>() };
-        let tile = view.tile::<m![A], 1, m![A = 1 # 4, B]>(2);
+        let tile = view.tile::<m![A], 1>(2);
         // SAFETY: only the selected pair's inner axis is renamed, preserving its wire order.
         let got = unsafe { tile.reshape::<m![1], m![A = 1 # 4, C]>() }.into_vec();
         assert_eq!(&got[..2], &[4, 5]);
@@ -2571,7 +2562,7 @@ mod tests {
         axes![A = 4, B = 2, C = 2];
         let device = Device::<Cpu>::new(Topology { chips: 1, pes: 8 }).unwrap();
         let mut tensor = HbmTensor::<i32, m![1], m![A, B], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..8));
-        let tile = tensor.view_mut().tile::<m![A], 1, m![A = 1 #{!} 4, B]>(2);
+        let tile = tensor.view_mut().tile::<m![A], 1>(2);
         // SAFETY: only the selected pair's inner axis is renamed, preserving its wire order.
         unsafe { tile.reshape::<m![1], m![A = 1 #{!} 4, C]>() }.write(&device.tdma, |mut dst| {
             dst.transpose(Tensor::<i32, m![C], Cpu>::from_vec([40, 50]).view(), false);
@@ -2733,33 +2724,29 @@ mod tests {
     #[test]
     fn uses_chip_tail() {
         axes![A = 16, C2 = 2, C4 = 4, P = 32];
-        type Tail = m![1 # 16];
-        type TailMut = m![1 #{!} 16];
-        type PackedTail = m![P = 2 # 32];
 
         let one_chip = HbmTensor::<i32, m![1], m![A], Cpu>::new();
-        assert_eq!(one_chip.view().tile::<m![A], 1, Tail>(1).window().len(), 60);
+        assert_eq!(one_chip.view().tile::<m![A], 1>(1).window().len(), 60);
 
         let two_chips = HbmTensor::<i32, m![C2], m![A], Cpu>::new();
-        assert_eq!(two_chips.view().tile::<m![A], 1, Tail>(1).window().len(), 60);
+        assert_eq!(two_chips.view().tile::<m![A], 1>(1).window().len(), 60);
 
         let mut two_chips = HbmTensor::<i32, m![C2], m![A], Cpu>::new();
-        assert_eq!(two_chips.view_mut().tile::<m![A], 1, TailMut>(1).window().len(), 60);
+        assert_eq!(two_chips.view_mut().tile::<m![A], 1>(1).window().len(), 60);
 
         let four_chips = HbmTensor::<i32, m![C4], m![A], Cpu>::new();
-        assert_eq!(four_chips.view().tile::<m![A], 1, Tail>(1).window().len(), 60);
+        assert_eq!(four_chips.view().tile::<m![A], 1>(1).window().len(), 60);
 
         let packed = HbmTensor::<i4, m![C2], m![P], Cpu>::new();
-        assert_eq!(packed.view().tile::<m![P], 2, PackedTail>(2).window().len(), 15);
+        assert_eq!(packed.view().tile::<m![P], 2>(2).window().len(), 15);
     }
 
     #[test]
     fn rejects_unaligned_view() {
         axes![C2 = 2, P = 32];
-        type PackedTail = m![1 # 32];
 
         let packed = HbmTensor::<i4, m![C2], m![P], Cpu>::new();
-        assert!(std::panic::catch_unwind(|| packed.view().tile::<m![P], 1, PackedTail>(1).window()).is_err());
+        assert!(std::panic::catch_unwind(|| packed.view().tile::<m![P], 1>(1).window()).is_err());
     }
 
     #[test]
@@ -2781,8 +2768,8 @@ mod tests {
         let values: Vec<i32> = (0..(A::SIZE * H::SIZE) as i32).collect();
         let table = HbmTensor::<i32, m![1], m![A, H], Cpu>::from_value(&device.tdma, &Tensor::from_vec(values));
 
-        let row = table.view().tile::<m![A], 1, m![1 # 8, H]>(3);
-        let half = row.tile::<m![H], 2, m![1 # 8, H = 2 # 4]>(2);
+        let row = table.view().tile::<m![A], 1>(3);
+        let half = row.tile::<m![H], 2>(2);
 
         // The tile states its out-of-window cells as padding, so the read spans the declared mapping
         // and the two live cells come first.
@@ -2802,12 +2789,7 @@ mod tests {
         let values: Vec<i32> = (0..(Layers::SIZE * Rows::SIZE) as i32).collect();
         let stack = HbmTensor::<i32, m![1], m![Layers, Rows], Cpu>::from_value(&device.tdma, &Tensor::from_vec(values));
         // SAFETY: the tile selects one contiguous layer, and nothing writes the stack.
-        let layer: HbmTensor<i32, m![1], m![Rows], Cpu> = unsafe {
-            stack
-                .view()
-                .tile::<m![Layers], 1, m![Layers = 1 # Layers, Rows]>(1)
-                .alias()
-        };
+        let layer: HbmTensor<i32, m![1], m![Rows], Cpu> = unsafe { stack.view().tile::<m![Layers], 1>(1).alias() };
 
         assert_eq!(layer.load().into_vec(), [4, 5, 6, 7]);
     }

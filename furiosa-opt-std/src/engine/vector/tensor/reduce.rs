@@ -49,6 +49,16 @@ impl<
     }
 }
 
+/// A reduction across slices. Where the result goes fixes `OutSlice`, a parameter of the trait, so a
+/// call names only `OutTime`, and not even that where the context fixes it too.
+pub trait ReduceSlices<OutSlice: M> {
+    /// The result, a stream of `OutTime` packets.
+    type Output<OutTime: M>;
+
+    /// The slices that `OutSlice` does not tell apart combined under `by`, to `OutTime` packets.
+    fn reduce_slices<OutTime: M>(self, by: ReduceOp) -> Self::Output<OutTime>;
+}
+
 impl<
     'l,
     const T: Tu,
@@ -57,29 +67,30 @@ impl<
     Chip: M,
     Cluster: M,
     Slice: M,
+    OutSlice: M,
     Time: M,
     Packet: M,
     Stash: StashState,
     FS: stage::Commitable,
-> VectorTensor<'l, T, S, D, Chip, Cluster, Slice, Time, Packet, Stash, { IntraFirst }, FS, { Way8 }>
+> ReduceSlices<OutSlice>
+    for VectorTensor<'l, T, S, D, Chip, Cluster, Slice, Time, Packet, Stash, { IntraFirst }, FS, { Way8 }>
 {
-    /// The slices that `OutSlice` does not tell apart combined under `BY`, to `OutTime` packets.
-    pub fn reduce_slices<const BY: ReduceOp, OutSlice: M, OutTime: M>(
-        self,
-    ) -> VectorInterSliceReduceTensor<'l, T, D, Chip, Cluster, OutSlice, OutTime, Packet, { IntraFirst }> {
-        D::reduce_across::<BY, _, _, _, _, _, _, _, _, _, _, _>(self)
+    type Output<OutTime: M> =
+        VectorInterSliceReduceTensor<'l, T, D, Chip, Cluster, OutSlice, OutTime, Packet, { IntraFirst }>;
+
+    fn reduce_slices<OutTime: M>(self, by: ReduceOp) -> Self::Output<OutTime> {
+        D::reduce_across(self, by)
     }
 }
 
-impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
-    VectorInitTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet>
+impl<'l, const T: Tu, D: VeScalar, Chip: M, Cluster: M, Slice: M, OutSlice: M, Time: M, Packet: M>
+    ReduceSlices<OutSlice> for VectorInitTensor<'l, T, D, Chip, Cluster, Slice, Time, Packet>
 {
-    /// The slices that `OutSlice` does not tell apart combined under `BY`, to `OutTime` packets,
-    /// before any other operator.
-    pub fn reduce_slices<const BY: ReduceOp, OutSlice: M, OutTime: M>(
-        self,
-    ) -> VectorInterSliceReduceTensor<'l, T, D, Chip, Cluster, OutSlice, OutTime, Packet, { InterFirst }> {
-        D::reduce_first::<BY, _, _, _, _, _, _, _, _>(self)
+    type Output<OutTime: M> =
+        VectorInterSliceReduceTensor<'l, T, D, Chip, Cluster, OutSlice, OutTime, Packet, { InterFirst }>;
+
+    fn reduce_slices<OutTime: M>(self, by: ReduceOp) -> Self::Output<OutTime> {
+        D::reduce_first(self, by)
     }
 }
 
@@ -107,11 +118,14 @@ impl<'l, const T: Tu, Chip: M, Cluster: M, Slice: M, Time: M, Packet: M>
 
 #[cfg(all(test, not(backend = "npu")))]
 mod tests {
+    use super::VeOrder;
     use crate::prelude::*;
 
     axes![Lane = 64, Row = 4, Packet = 8];
 
     type Stream<'l, D, const T: Tu> = CollectTensor<'l, T, D, m![1], m![1], m![Lane], m![Row], m![Packet]>;
+    type Combined<'l, D, const T: Tu, const VE_ORDER: VeOrder> =
+        VectorInterSliceReduceTensor<'l, T, D, m![1], m![1], m![1 # 64], m![Row], m![Packet], VE_ORDER>;
 
     /// The values that each reduction leaves for its first slice: the rows of a lane combined, and the
     /// slices of a cell before and after them.
@@ -129,17 +143,11 @@ mod tests {
             .widen()
             .vector_final();
         let rows: Tensor<D, m![1, 1, Lane, 1, Packet]> = rows.inner.transpose(false);
-        let slices = stream!()
-            .plain()
-            .narrow()
-            .widen()
-            .reduce_slices::<BY, m![1 # 64], m![Row]>()
-            .vector_final();
+        let slices: Combined<D, _, _> = stream!().plain().narrow().widen().reduce_slices(BY);
+        let slices = slices.vector_final();
         let slices: Tensor<D, m![Row, Packet]> = slices.inner.transpose(true);
-        let first = stream!()
-            .reduce_slices::<BY, m![1 # 64], m![Row]>()
-            .plain()
-            .vector_final();
+        let first: Combined<D, _, _> = stream!().reduce_slices(BY);
+        let first = first.plain().vector_final();
         let first: Tensor<D, m![Row, Packet]> = first.inner.transpose(true);
         [rows.into_vec(), slices.into_vec(), first.into_vec()]
     }

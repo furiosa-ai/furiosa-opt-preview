@@ -53,12 +53,7 @@ mod tests {
             table
                 .gather::<m![Rows], m![Head]>()
                 .by_byte_offsets(&indices)
-                .to_dm_view(
-                    &mut device.tdma,
-                    output
-                        .view_mut()
-                        .tile::<m![Keys / 2], 1, m![Keys / 2 = 1 #{!} 2, Keys % 2, Head]>(half),
-                );
+                .to_dm_view(&mut device.tdma, output.view_mut().tile::<m![Keys / 2], 1>(half));
             let actual = output.to_hbm::<m![Keys, Head]>(&mut device.tdma).load().into_vec();
             let expected: Vec<_> = (0..4)
                 .flat_map(|key| {
@@ -91,12 +86,7 @@ mod tests {
             .gather::<m![Rows], m![Head]>()
             .by_byte_offsets(&indices)
             .sparse_prefix(1)
-            .to_dm_view(
-                &mut device.tdma,
-                output
-                    .view_mut()
-                    .tile::<m![Keys / 2], 1, m![Keys / 2 = 1 #{!} 2, Keys % 2, Head]>(1),
-            );
+            .to_dm_view(&mut device.tdma, output.view_mut().tile::<m![Keys / 2], 1>(1));
         let actual = output.to_hbm::<m![Keys, Head]>(&mut device.tdma).load().into_vec();
         assert!(actual[..2 * 128].iter().all(|&value| value == -17));
         assert_eq!(actual[2 * 128..3 * 128], (384..512).collect::<Vec<_>>()[..]);

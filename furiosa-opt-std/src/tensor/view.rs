@@ -4,14 +4,17 @@ use std::marker::PhantomData;
 use abi_stable::std_types::RBox;
 use furiosa_mapping::*;
 use furiosa_opt_lower::{PadInput, TileInput, TileMappingInput, config_pad, config_tile, tile_mapping};
+use furiosa_opt_macro::primitive;
 
 use super::Tensor;
 use crate::backend::{Backend, internal};
 use crate::runtime::CurrentBackend;
 use crate::scalar::*;
 
-/// A tile mapping derived from its source mapping instead of supplied by an API caller.
-pub(crate) struct Tiled<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind>(PhantomData<(Index, Element)>);
+/// The mapping of a tile: `Element` with its part `Index` cut to the first `LEN` cells, and padding
+/// of `HOLE_FILL` in place of the others. `Tiled<m![A], m![A, B], 1, _>` is `m![A = 1 # A, B]`.
+#[primitive(mapping::Tiled)]
+pub struct Tiled<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind>(PhantomData<(Index, Element)>);
 
 impl<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind> std::fmt::Debug
     for Tiled<Index, Element, LEN, HOLE_FILL>
@@ -29,6 +32,10 @@ impl<Index, Element, const LEN: usize, const HOLE_FILL: PaddingKind> Clone for T
 
 impl<Index: M, Element: M, const LEN: usize, const HOLE_FILL: PaddingKind> M for Tiled<Index, Element, LEN, HOLE_FILL> {
     const SIZE: usize = Element::SIZE;
+    const CONST: ConstMapping = match Element::CONST.tile(Index::CONST, LEN, HOLE_FILL) {
+        Some(tile) => tile,
+        None => ConstMapping::of(Factor::Opaque { extent: Self::SIZE }),
+    };
 
     fn to_value() -> Mapping {
         tile_mapping(TileMappingInput {
@@ -48,7 +55,7 @@ impl<Index: M, Element: M, const LEN: usize, const HOLE_FILL: PaddingKind> M for
 /// Panics if `E2`'s type-level derivation (e.g. a [`Tiled`] built from an invalid split) is not
 /// well-formed. Does not, and cannot, check that `E2` actually corresponds to any particular
 /// source mapping -- only that its own derivation holds together.
-fn assert_valid_derivation<E2: M>() {
+pub(super) fn assert_valid_derivation<E2: M>() {
     E2::to_value();
 }
 
@@ -553,6 +560,31 @@ impl<'l, D: Scalar, E: M, B: Backend> TensorView<'l, D, E, B> {
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;
+
+    /// A tile says the same mapping at compile time as at run time.
+    #[test]
+    fn tile_constant_is_its_value() {
+        fn assert_tile<Index: M, const LEN: usize, Element: M, Want: M>() {
+            type Hole<Index, Element, const LEN: usize> = Tiled<Index, Element, LEN, { PaddingKind::Bottom }>;
+            let tile = Hole::<Index, Element, LEN>::CONST;
+            assert!(tile.eq(Want::CONST), "{tile:?} for {:?}", Want::CONST);
+            assert_eq!(
+                Hole::<Index, Element, LEN>::to_value().normalize(),
+                Want::to_value().normalize()
+            );
+        }
+        axes![A = 8, B = 4, Three = 3, One = 1];
+        assert_tile::<m![A], 1, m![A, B], m![A = 1 #{!} 8, B]>();
+        assert_tile::<m![A], 4, m![B, A], m![B, A = 4 #{!} 8]>();
+        assert_tile::<m![A], 3, m![A, B], m![A = 3 #{!} 8, B]>();
+        assert_tile::<m![A / 2], 3, m![B, A], m![B, A / 2 = 3 #{!} 4, A % 2]>();
+        assert_tile::<m![A = 6], 2, m![A = 6, B], m![A = 2 #{!} 6, B]>();
+        assert_tile::<m![A = 6], 4, m![A = 6 # 8, B], m![A = 4 #{!} 6 # 8, B]>();
+        assert_tile::<m![Three # 8], 1, m![Three # 8, B], m![1 #{!} 8, B]>();
+        assert_tile::<m![B # 8], 2, m![A, B # 8], m![A, B = 2 #{!} 8]>();
+        assert_tile::<m![One], 1, m![A, One, B], m![A, B]>();
+        assert_tile::<m![1], 1, m![A, B], m![A, B]>();
+    }
 
     /// Renaming a contiguous prefix preserves its distinct values after removing outer padding.
     #[test]

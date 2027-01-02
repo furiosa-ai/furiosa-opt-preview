@@ -31,7 +31,7 @@ pub fn runtime_rows_tiles(
             .begin(
                 input
                     .view()
-                    .tile::<m![Rows], 128, m![Rows = 128 # Rows, Red]>(wave * 128)
+                    .tile::<m![Rows], 128>(wave * 128)
                     .unpad::<m![{ Wave }, Red]>(),
             )
             .fetch::<m![Rows % 8, { Wave } / 32, Rows % 32 / 8, Red / 16], m![Red % 16]>()
@@ -52,9 +52,7 @@ pub fn runtime_rows_tiles(
             .transpose::<m![{ Wave } / 32, Out % 8 / 4, Rows % 32], m![Out % 4 # 16]>()
             .commit_trim::<m![Out % 4]>()
             .commit_prefix::<m![{ Wave } / 32], _, _>(
-                result
-                    .view_mut()
-                    .tile::<m![Rows], 128, m![Rows = 128 #{!} Rows, Out % 8]>(wave * 128),
+                result.view_mut().tile::<m![Rows], 128>(wave * 128),
                 (rows.max(128 * wave) + 31 - 128 * wave) / 32,
             );
     }

@@ -1,4 +1,4 @@
-use proc_macro2::{Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, Literal, Span, TokenStream, TokenTree};
 use std::collections::VecDeque;
 use std::fmt;
 
@@ -18,7 +18,8 @@ pub(super) enum LexerMode {
 #[derive(Debug, Clone)]
 pub(super) enum Token {
     // --- Literals ---
-    Symbol(String),
+    /// An axis type, with its generic arguments.
+    Symbol(TokenStream),
     Nat(usize),
     Expr(proc_macro2::TokenStream),
     Escaped(proc_macro2::TokenStream),
@@ -53,6 +54,7 @@ pub(super) enum HashFillKind {
 pub(super) enum LexicalError {
     InvalidToken { token: String, span: Span },
     UnrecognizedToken { token: String, span: Span },
+    UnclosedGenerics { axis: Ident, span: Span },
 }
 
 /// Lexer for tokenizing input TokenStream.
@@ -134,6 +136,37 @@ impl Lexer {
         self.pending.pop_front().or_else(|| self.iter.next())
     }
 
+    /// The axis type that `ident` starts: itself, and the balanced `<...>` after it.
+    fn capture_axis(&mut self, ident: Ident) -> Result<TokenStream, LexicalError> {
+        let mut axis = TokenStream::from(TokenTree::from(ident.clone()));
+        let open = match self.next_tree() {
+            Some(TokenTree::Punct(punct)) if punct.as_char() == '<' => punct,
+            next => {
+                if let Some(next) = next {
+                    self.pending.push_front(next);
+                }
+                return Ok(axis);
+            }
+        };
+        let span = open.span();
+        axis.extend([TokenTree::from(open)]);
+        let mut depth = 1;
+        while depth > 0 {
+            let Some(tree) = self.next_tree() else {
+                return Err(LexicalError::UnclosedGenerics { axis: ident, span });
+            };
+            if let TokenTree::Punct(punct) = &tree {
+                match punct.as_char() {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+            }
+            axis.extend([tree]);
+        }
+        Ok(axis)
+    }
+
     fn capture_expr(&mut self, first: TokenTree) -> proc_macro2::TokenStream {
         let mut tokens = vec![first];
 
@@ -172,7 +205,10 @@ impl Iterator for Lexer {
         }
 
         let token = match tree {
-            TokenTree::Ident(ident) => Token::Symbol(ident.to_string()),
+            TokenTree::Ident(ident) => match self.capture_axis(ident) {
+                Ok(axis) => Token::Symbol(axis),
+                Err(error) => return Some(Err(error)),
+            },
 
             TokenTree::Literal(lit) => {
                 let s = lit.to_string();

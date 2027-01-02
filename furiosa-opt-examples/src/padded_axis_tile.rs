@@ -27,10 +27,8 @@ pub fn padded_symbol_chunk_copy(
 ) -> HbmTensor<bf16, Chip, ChunkedPadded> {
     let mut output = HbmTensor::<bf16, Chip, ChunkedPadded>::new();
     for i in 0..3 {
-        let src = input.view().tile::<m![Padded / 8], 1, m![1 # 3, Padded % 8, H]>(i);
-        let dst = output
-            .view_mut()
-            .tile::<m![Padded / 8], 1, m![1 #{!} 3, Padded % 8, H]>(i);
+        let src = input.view().tile::<m![Padded / 8], 1>(i);
+        let dst = output.view_mut().tile::<m![Padded / 8], 1>(i);
         src.to_hbm_view(&mut device.tdma, dst);
     }
     output
@@ -43,9 +41,7 @@ pub fn padded_axis_chunk_read(
     input: &HbmTensor<bf16, Chip, Chunked>,
 ) -> HbmTensor<bf16, Chip, Chunk> {
     let mut output = HbmTensor::<bf16, Chip, Chunk>::new();
-    let src = input
-        .view()
-        .tile::<m![Live # 24 / 8], 1, m![1 # 3, Live # 24 % 8, H]>(1);
+    let src = input.view().tile::<m![Live # 24 / 8], 1>(1);
     src.to_hbm_view(&mut device.tdma, output.view_mut());
     output
 }
@@ -60,9 +56,7 @@ pub fn divisible_chunk_read(
     input: &HbmTensor<bf16, Chip, ChunkedDivisible>,
 ) -> HbmTensor<bf16, Chip, m![Divisible # 32 % 8, H]> {
     let mut output = HbmTensor::<bf16, Chip, m![Divisible # 32 % 8, H]>::new();
-    let src = input
-        .view()
-        .tile::<m![Divisible # 32 / 8], 1, m![1 # 4, Divisible # 32 % 8, H]>(1);
+    let src = input.view().tile::<m![Divisible # 32 / 8], 1>(1);
     src.to_hbm_view(&mut device.tdma, output.view_mut());
     output
 }
@@ -76,7 +70,7 @@ pub fn plain_chunk_read(
     input: &HbmTensor<bf16, Chip, ChunkedPlain>,
 ) -> HbmTensor<bf16, Chip, m![Plain % 8, H]> {
     let mut output = HbmTensor::<bf16, Chip, m![Plain % 8, H]>::new();
-    let src = input.view().tile::<m![Plain / 8], 1, m![1 # 3, Plain % 8, H]>(1);
+    let src = input.view().tile::<m![Plain / 8], 1>(1);
     src.to_hbm_view(&mut device.tdma, output.view_mut());
     output
 }
@@ -88,9 +82,7 @@ pub fn divisible_last_live_chunk_read(
     input: &HbmTensor<bf16, Chip, ChunkedDivisible>,
 ) -> HbmTensor<bf16, Chip, m![Divisible # 32 % 8, H]> {
     let mut output = HbmTensor::<bf16, Chip, m![Divisible # 32 % 8, H]>::new();
-    let src = input
-        .view()
-        .tile::<m![Divisible # 32 / 8], 1, m![1 # 4, Divisible # 32 % 8, H]>(2);
+    let src = input.view().tile::<m![Divisible # 32 / 8], 1>(2);
     src.to_hbm_view(&mut device.tdma, output.view_mut());
     output
 }

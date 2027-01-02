@@ -98,7 +98,7 @@ pub fn borrowed_model_layer_loop(
     output: &mut HbmTensor<i8, Chip, m![Layers, A, B]>,
 ) {
     for index in 0..2 {
-        let output = output.view_mut().tile::<m![Layers], 1, m![1 #{!} 2, A, B]>(index);
+        let output = output.view_mut().tile::<m![Layers], 1>(index);
         model.layers[index]
             .weight
             .x

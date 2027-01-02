@@ -56,7 +56,7 @@ mod verify;
 
 use furiosa_mapping::*;
 use furiosa_opt_macro::primitive;
-pub use reduce::ReduceOp;
+pub use reduce::{ReduceOp, ReduceSlices};
 pub use scale::ScaleOperand;
 use std::marker::PhantomData;
 pub use vector_tensor::*;

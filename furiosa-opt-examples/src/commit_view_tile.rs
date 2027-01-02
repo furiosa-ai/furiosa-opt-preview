@@ -38,8 +38,8 @@ type Slice = m![1 # 256];
 pub fn swap_halves(device: &mut Device, x: &HbmTensor<bf16, Chip, m![A, X]>) -> HbmTensor<bf16, Chip, m![A, X]> {
     let x: DmTensor<bf16, Chip, Cluster, Slice, m![A, X]> = x.to_dm(&mut device.tdma);
 
-    let fst_half = x.view().tile::<m![X], 16, m![A, X = 16 # 32]>(0);
-    let snd_half = x.view().tile::<m![X], 16, m![A, X = 16 # 32]>(16);
+    let fst_half = x.view().tile::<m![X], 16>(0);
+    let snd_half = x.view().tile::<m![X], 16>(16);
 
     let mut swapped: DmTensor<bf16, Chip, Cluster, Slice, m![A, X]> = DmTensor::new();
 
@@ -50,7 +50,7 @@ pub fn swap_halves(device: &mut Device, x: &HbmTensor<bf16, Chip, m![A, X]>) -> 
         .fetch::<m![A], m![X = 16]>()
         .collect::<m![A], m![X = 16]>()
         .commit_trim::<m![X = 16]>()
-        .commit_view(swapped.view_mut().tile::<m![X], 16, m![A, X = 16 #{!} 32]>(16));
+        .commit_view(swapped.view_mut().tile::<m![X], 16>(16));
 
     // Write 2/2: second half of `x` -> first half of `swapped`.
     device
@@ -59,7 +59,7 @@ pub fn swap_halves(device: &mut Device, x: &HbmTensor<bf16, Chip, m![A, X]>) -> 
         .fetch::<m![A], m![X = 16]>()
         .collect::<m![A], m![X = 16]>()
         .commit_trim::<m![X = 16]>()
-        .commit_view(swapped.view_mut().tile::<m![X], 16, m![A, X = 16 #{!} 32]>(0));
+        .commit_view(swapped.view_mut().tile::<m![X], 16>(0));
 
     swapped.to_hbm(&mut device.tdma)
 }

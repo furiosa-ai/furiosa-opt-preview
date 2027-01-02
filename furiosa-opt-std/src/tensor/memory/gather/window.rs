@@ -14,10 +14,28 @@ impl<D: MaterializableScalar, Chip: M, Element: M, B: Backend> slice::Slice<HbmT
             &Payload::to_value(),
         )
         .unwrap_or_else(|error| panic!("{error}"));
+        config_tile(TileInput {
+            index: Axis::to_value(),
+            element: Element::to_value(),
+            expected: Window::to_value(),
+            len: LEN,
+            hole_fill: PaddingKind::Top,
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
         let blocks = self
             .values
             .iter()
-            .map(|block| block.view().tile::<Axis, LEN, Window>(start))
+            .map(|block| {
+                let View { inner, window, .. } = block.view().inner;
+                HbmTensorView {
+                    inner: View {
+                        inner,
+                        window: window.retile::<Axis, _>(start, LEN, PaddingKind::Top),
+                        marker: PhantomData,
+                    },
+                    chips: PhantomData,
+                }
+            })
             .collect();
         GatherPlan {
             table: GatherTable {

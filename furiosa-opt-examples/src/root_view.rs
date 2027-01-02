@@ -21,20 +21,14 @@ pub fn gather_layer_rows(
     output: &mut HbmTensor<bf16, Chip, m![Layers, Key, Width]>,
 ) {
     for layer in 0..count.extent::<m![Layers]>() {
-        let window = root
-            .view()
-            .tile::<m![Layers], 1, m![Layers = 1 # Layers, Entries, Width]>(layer);
+        let window = root.view().tile::<m![Layers], 1>(layer);
         let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> = window
             .gather::<m![Entries], m![Layers = 1 # Layers, Width]>()
             .by_byte_offsets(indices)
             .prefix::<m![Key], _>(lengths, 0)
             .to_dm(&mut device.tdma);
-        rows.view().to_hbm_view(
-            &mut device.tdma,
-            output
-                .view_mut()
-                .tile::<m![Layers], 1, m![Layers = 1 #{!} Layers, Key, Width]>(layer),
-        );
+        rows.view()
+            .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Layers], 1>(layer));
     }
 }
 
@@ -48,10 +42,8 @@ pub fn scatter_layer_rows(
     table: &mut Slice<HbmTensor<bf16, Chip, m![Width]>>,
 ) {
     for layer in 0..count.extent::<m![Layers]>() {
-        let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> = values
-            .view()
-            .tile::<m![Layers], 1, m![Layers = 1 # Layers, Key, Width]>(layer)
-            .to_dm(&mut device.tdma);
+        let rows: DmTensor<bf16, Chip, m![1 # 2], m![1 # 256], m![Key, Width]> =
+            values.view().tile::<m![Layers], 1>(layer).to_dm(&mut device.tdma);
         table
             .scatter::<m![1], m![1 # 2, 1 # 256, Width]>()
             .entry(layer * Entries::SIZE)

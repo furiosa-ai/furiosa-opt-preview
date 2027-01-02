@@ -33,7 +33,7 @@ pub fn sum_live_rows(
             .to_vrf();
         sum = ctx
             .main
-            .begin(rows.view().tile::<m![Live], 1, m![1 # 8, W % 4]>(row))
+            .begin(rows.view().tile::<m![Live], 1>(row))
             .fetch::<m![1], m![W % 4]>()
             .fetch_cast::<i32>()
             .collect::<m![1], m![W % 4 # 8]>()

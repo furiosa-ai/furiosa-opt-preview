@@ -5,6 +5,7 @@ use num_traits::Zero;
 use rand::Rng;
 use rand::distr::StandardUniform;
 
+pub use self::view::Tiled;
 use self::view::*;
 use crate::scalar::*;
 

@@ -22,7 +22,7 @@ type WeightTrf = TrfTensor<bf16, Chip, Cluster, Slice, m![Out], m![Red]>;
 
 /// Streams weight group `group` into the TRF.
 fn stage_group(ctx: &mut Device, weight: &Weight, group: usize) -> WeightTrf {
-    let weight_group = weight.view().tile::<m![Group], 1, m![1 # 20, Out, Red]>(group);
+    let weight_group = weight.view().tile::<m![Group], 1>(group);
     ctx.sub
         .begin(weight_group)
         .fetch::<m![Out, Red / 16], m![Red % 16]>()
@@ -48,7 +48,7 @@ fn contract_group(
         .contract_lane::<m![1], m![Out]>(LaneMode::Interleaved)
         .cast::<bf16, m![Out # 16]>()
         .commit_trim::<m![Out]>()
-        .commit_view(output.view_mut().tile::<m![Group], 1, m![1 #{!} 20, Out]>(group));
+        .commit_view(output.view_mut().tile::<m![Group], 1>(group));
 }
 
 /// Every group, with the loop unrolled at compile time.

@@ -21,8 +21,8 @@ fn transpose_row_into(
     from: usize,
     into: usize,
 ) {
-    let input_slice = input.tile::<m![B], 1, m![A, 1 # 32]>(from);
-    let output_slice = output.view_mut().tile::<m![B], 1, m![1 #{!} 32, A]>(into);
+    let input_slice = input.tile::<m![B], 1>(from);
+    let output_slice = output.view_mut().tile::<m![B], 1>(into);
     input_slice.to_hbm_view(&mut device.tdma, output_slice);
 }
 

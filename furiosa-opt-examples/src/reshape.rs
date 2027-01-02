@@ -61,13 +61,13 @@ pub mod hbm_view {
         let input = unsafe {
             input
                 .view()
-                .tile::<m![Rows / Tile], 1, m![Rows / Tile = 1 # 2, Rows % Tile, Width]>(1)
+                .tile::<m![Rows / Tile], 1>(1)
                 .reshape::<m![1], m![1 # 2, Tile, Width]>()
         };
         let output = unsafe {
             output
                 .view_mut()
-                .tile::<m![Rows / Tile], 1, m![Rows / Tile = 1 #{!} 2, Rows % Tile, Width]>(0)
+                .tile::<m![Rows / Tile], 1>(0)
                 .reshape::<m![1], m![1 #{!} 2, Tile, Width]>()
         };
         input.to_hbm_view(&mut device.tdma, output);

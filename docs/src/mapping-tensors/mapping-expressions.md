@@ -256,9 +256,10 @@ fn test_resize() {
 
 ### Tiling
 
-Tiling is implemented through indexed views: `tile` validates a mapping split, then creates a metadata view without copying data.
-The generic view API is `TensorView::tile<I, E2, LEN>(start)`.
-`I` is the mapping used to locate the tile, `E2` is the requested view mapping, `LEN` is the number of `I` cells in the tile, and `start` is the logical starting coordinate along `I`.
+Tiling is implemented through indexed views: `tile` creates a metadata view of part of a tensor without copying data.
+HBM and DM views have `tile::<Index, LEN>(start)`.
+`Index` is the mapping used to locate the tile, `LEN` is the number of `Index` cells in the tile, and `start` is the logical starting coordinate along `Index`.
+The view's mapping is `Tiled<Index, Element, LEN, _>`, derived from the mapping `Element` of the source.
 
 ```rust
 # extern crate furiosa_opt_std;
@@ -268,17 +269,18 @@ The generic view API is `TensorView::tile<I, E2, LEN>(start)`.
 #
 let tensor = HbmTensor::<bf16, m![1], m![A, B]>::new();
 let view = tensor.view(); // HbmTensorView::<'_, bf16, m![1], m![A, B]>
-let tile01 = view.tile::<m![B], 2, m![A, B = 2 # 512]>(0); // HbmTensorView::<'_, bf16, m![1], m![A, B = 2 # 512]>
-let tile23 = view.tile::<m![B], 2, m![A, B = 2 # 512]>(2); // HbmTensorView::<'_, bf16, m![1], m![A, B = 2 # 512]>
+let tile01 = view.tile::<m![B], 2>(0); // HbmTensorView::<'_, bf16, m![1], m![A, B = 2 # 512]>
+let tile23 = view.tile::<m![B], 2>(2); // HbmTensorView::<'_, bf16, m![1], m![A, B = 2 # 512]>
 ```
 
-The HBM example uses `I = m![B]`, `LEN = 2`, and `E2 = m![A, B = 2 # 512]`.
-The `B = 2 # 512` mapping gives the view two live `B` positions inside a 512-cell physical extent; without that footprint, the split does not validate against the source mapping.
+The example uses `Index = m![B]` and `LEN = 2`, which derives `m![A, B = 2 # 512]`.
+The `B = 2 # 512` mapping gives the view two live `B` positions inside a 512-cell physical extent.
+Where a function takes the view under another spelling or other axis names, `relabel` states it, as in `view.tile::<m![B], 2>(0).relabel::<m![1], m![A, B = 2 # 512]>()`.
 `start = 0` and `start = 2` are logical `B` coordinates, so these views cover ranges `0..2` and `2..4`.
 They are starts, not a separate tile-number API.
 
-Read views fill cells outside the tile with `PaddingKind::Top`; mutable views require `PaddingKind::Bottom` there so writes cannot escape the tile.
-HBM and DM expose tier-specific tile wrappers, while TRF, VRF, and DPE use the generic view; `HostTensor` has no view/tile API.
+Read views fill cells outside the tile with `PaddingKind::Top`; mutable views fill them with `PaddingKind::Bottom` so writes cannot escape the tile.
+`HostTensor` has no view/tile API.
 
 ### Stride and Modulo
 
@@ -395,7 +397,7 @@ The following example tiles by block using `m![B / 32]` and creates overlapping 
 # axes![A = 8, B = 512];
 let tensor = HbmTensor::<bf16, m![1], m![A, B]>::new();
 for i in 0..15 {
-    let tile = tensor.view().tile::<m![B / 32], 2, m![A, B / 32 = 2 # 16, B % 32]>(i);
+    let tile = tensor.view().tile::<m![B / 32], 2>(i);
 }
 ```
 

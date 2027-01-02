@@ -62,3 +62,22 @@ memset_kernel!(memset_f8e4m3_one, f8e4m3, const { f8e4m3::from_f32(1.0) });
 memset_kernel!(memset_i4_neg_one, i4, const { i4::from_i32(-1) });
 // Explicit in-place aliasing pin (structurally identical: the relayout consumes the fill).
 memset_kernel!(memset_alias_bf16, bf16, const { bf16::from_f32(3.0) });
+
+/// A scalar that fills a whole tensor.
+#[derive(Clone, Copy)]
+struct Repeated<D>(D);
+
+impl<D: Scalar> Repeated<D> {
+    fn fill(self, dm: &mut Dm<D>, sub: &mut TuContext<{ Tu::Sub }>) {
+        dm.view_mut().memset(self.0, sub);
+    }
+}
+
+/// A fill value carried by a struct into a function: the constant folds through both.
+#[device(chip = 1)]
+pub fn memset_bf16_repeated(device: &mut Device, input: &In<bf16>) -> Out<bf16> {
+    let mut dm: Dm<bf16> = input.to_dm(&mut device.tdma);
+    Repeated(const { bf16::from_f32(1.0) }).fill(&mut dm, &mut device.sub);
+    let relaid: Relaid<bf16> = dm.to_dm(&mut device.tdma);
+    relaid.to_hbm(&mut device.tdma)
+}

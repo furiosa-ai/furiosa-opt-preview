@@ -17,7 +17,7 @@ pub fn half_largest(
     let mut largest = Largest::new();
     device
         .main
-        .begin(rows.view().tile::<m![R / 32], 1, m![R / 32 = 1 # 2, R % 32, H]>(1))
+        .begin(rows.view().tile::<m![R / 32], 1>(1))
         .fetch::<m![R / 32 = 1 # 2, R % 32, H / 8], m![H % 8]>()
         .fetch_cast::<f32>()
         .collect::<m![R / 32 = 1 # 2, R % 32, H / 8], m![H % 8]>()
@@ -30,10 +30,6 @@ pub fn half_largest(
         .cast::<bf16, m![1 # 16]>()
         .transpose::<m![R / 32 = 1 # 2, R % 32 / 4], m![R % 4 # 16]>()
         .commit_trim::<m![R % 4]>()
-        .commit_view(
-            largest
-                .view_mut()
-                .tile::<m![R / 32], 1, m![R / 32 = 1 #{!} 2, R % 32]>(1),
-        );
+        .commit_view(largest.view_mut().tile::<m![R / 32], 1>(1));
     largest.to_hbm(&mut device.tdma)
 }

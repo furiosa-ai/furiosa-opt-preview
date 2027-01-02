@@ -84,8 +84,12 @@ fn contraction_tile(
     tile: usize,
     out: DmTensorViewMut<'_, i8, Chip, Cluster, m![A / 128 % 8, 1 # 32], m![C % 8, A % 128, C / 8 % 8]>,
 ) {
-    let lhs = lhs.tile::<m![B / 4096], 1, m![1 # 16, A % 1024, 1 # 4, B % 4096]>(tile);
-    let rhs = rhs.tile::<m![B / 4096], 1, m![1 # 4, B % 4096, 1 # 256, C % 64]>(tile);
+    let lhs = lhs
+        .tile::<m![B / 4096], 1>(tile)
+        .relabel::<Chip, m![1 # 16, A % 1024, 1 # 4, B % 4096]>();
+    let rhs = rhs
+        .tile::<m![B / 4096], 1>(tile)
+        .relabel::<Chip, m![1 # 4, B % 4096, 1 # 256, C % 64]>();
     contraction_over_b_2048(device, lhs, rhs, out);
 }
 
@@ -160,9 +164,15 @@ pub fn matmul_16384(
 
     // Split C first so each contraction result fits in DM and can be stored directly to HBM.
     for i in 0..256 {
-        let rhs_tile = rhs.view().tile::<m![C / 64], 1, m![B, 1 # 256, C % 64]>(i);
+        let rhs_tile = rhs
+            .view()
+            .tile::<m![C / 64], 1>(i)
+            .relabel::<Chip, m![B, 1 # 256, C % 64]>();
         for a in 0..16 {
-            let lhs_tile = lhs.view().tile::<m![A / 1024], 1, m![1 # 16, A % 1024, B]>(a);
+            let lhs_tile = lhs
+                .view()
+                .tile::<m![A / 1024], 1>(a)
+                .relabel::<Chip, m![1 # 16, A % 1024, B]>();
 
             type AccDmTensor = DmTensor<i8, Chip, Cluster, m![A / 128 % 8, 1 # 32], m![C % 8, A % 128, C / 8 % 8]>;
             let mut result0 = AccDmTensor::new();
@@ -180,10 +190,7 @@ pub fn matmul_16384(
 
             let reduced = reduce_over_cluster(device, &result1);
 
-            let out_tile = out
-                .view_mut()
-                .tile::<m![A / 1024], 1, m![1 #{!} 16, A % 1024, C]>(a)
-                .tile::<m![C / 64], 1, m![1 #{!} 16, A % 1024, 1 #{!} 256, C % 64]>(i);
+            let out_tile = out.view_mut().tile::<m![A / 1024], 1>(a).tile::<m![C / 64], 1>(i);
             reduced.view().to_hbm_view(&mut device.tdma, out_tile);
         }
     }

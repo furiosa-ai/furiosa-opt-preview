@@ -24,8 +24,8 @@ async fn test_host_tile_moves_the_requested_row_to_the_requested_row() -> eyre::
         .to_hbm::<Chip, m![C, H]>(&mut device.pdma)
         .await?;
 
-    let src = table.view().tile::<m![C], 1, SmallRow>(3);
-    let dst = out.view_mut().tile::<m![C], 1, SmallRowMut>(5);
+    let src = table.view().tile::<m![C], 1>(3).relabel::<Chip, SmallRow>();
+    let dst = out.view_mut().tile::<m![C], 1>(5).relabel::<Chip, SmallRowMut>();
     launch(tile_move, (&mut device, src, dst)).await?;
 
     let actual = out.to_host::<m![C, H]>(&mut device.pdma).await?.into_vec();
@@ -59,8 +59,8 @@ async fn test_host_tile_offsets_may_be_runtime_values() -> eyre::Result<()> {
     // conversion before launch.
     let moves = vec![(0, C::SIZE - 1), (C::SIZE / 2, C::SIZE / 2), (C::SIZE - 1, 0), (3, 5)];
     for &(src_row, dst_row) in &moves {
-        let src = table.view().tile::<m![C], 1, SmallRow>(src_row);
-        let dst = out.view_mut().tile::<m![C], 1, SmallRowMut>(dst_row);
+        let src = table.view().tile::<m![C], 1>(src_row).relabel::<Chip, SmallRow>();
+        let dst = out.view_mut().tile::<m![C], 1>(dst_row).relabel::<Chip, SmallRowMut>();
         launch(tile_move, (&mut device, src, dst)).await?;
     }
 

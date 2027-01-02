@@ -46,11 +46,7 @@ pub fn commit_view_bottom_pad(
         .fetch::<m![T % 32], m![Q % 56 = 8]>()
         .collect::<m![T % 32], m![Q % 56 = 8]>()
         .commit_trim::<m![Q % 56 = 8]>()
-        .commit_view(
-            result
-                .view_mut()
-                .tile::<m![Q % 56], 8, m![T % 32, Q % 56 = 8 #{!} 56]>(0),
-        );
+        .commit_view(result.view_mut().tile::<m![Q % 56], 8>(0));
 
     result.to_hbm(&mut device.tdma)
 }

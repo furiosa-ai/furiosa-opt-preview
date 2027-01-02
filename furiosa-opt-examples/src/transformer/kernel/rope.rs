@@ -34,8 +34,8 @@ pub(crate) fn apply_rope(
         .collect::<m![D / 8], m![D % 8]>()
         .to_vrf();
 
-    let fst_half_q = q.view().tile::<m![D], 64, m![G, D = 64 # 128]>(0);
-    let snd_half_q = q.view().tile::<m![D], 64, m![G, D = 64 # 128]>(64);
+    let fst_half_q = q.view().tile::<m![D], 64>(0);
+    let snd_half_q = q.view().tile::<m![D], 64>(64);
 
     let mut rotate_half_q: DmTensor<bf16, Chip, Cluster, SliceN32, m![G, D]> = DmTensor::new();
 
@@ -45,7 +45,7 @@ pub(crate) fn apply_rope(
         .fetch::<m![G], m![D = 64]>()
         .collect::<m![G, D = 64 / 16], m![D = 64 % 16]>()
         .commit_trim::<m![D = 64 % 16]>()
-        .commit_view(rotate_half_q.view_mut().tile::<m![D], 64, m![G, D = 64 #{!} 128]>(64));
+        .commit_view(rotate_half_q.view_mut().tile::<m![D], 64>(64));
 
     device
         .main
@@ -53,10 +53,10 @@ pub(crate) fn apply_rope(
         .fetch::<m![G], m![D = 64]>()
         .collect::<m![G, D = 64 / 16], m![D = 64 % 16]>()
         .commit_trim::<m![D = 64 % 16]>()
-        .commit_view(rotate_half_q.view_mut().tile::<m![D], 64, m![G, D = 64 #{!} 128]>(0));
+        .commit_view(rotate_half_q.view_mut().tile::<m![D], 64>(0));
 
-    let fst_half_k = k.view().tile::<m![D], 64, m![D = 64 # 128]>(0);
-    let snd_half_k = k.view().tile::<m![D], 64, m![D = 64 # 128]>(64);
+    let fst_half_k = k.view().tile::<m![D], 64>(0);
+    let snd_half_k = k.view().tile::<m![D], 64>(64);
 
     let mut rotate_half_k: DmTensor<bf16, Chip, Cluster, SliceN32, m![D]> = DmTensor::new();
 
@@ -66,7 +66,7 @@ pub(crate) fn apply_rope(
         .fetch::<m![1], m![D = 64]>()
         .collect::<m![D = 64 / 16], m![D = 64 % 16]>()
         .commit_trim::<m![D = 64 % 16]>()
-        .commit_view(rotate_half_k.view_mut().tile::<m![D], 64, m![D = 64 #{!} 128]>(64));
+        .commit_view(rotate_half_k.view_mut().tile::<m![D], 64>(64));
 
     device
         .main
@@ -74,7 +74,7 @@ pub(crate) fn apply_rope(
         .fetch::<m![1], m![D = 64]>()
         .collect::<m![D = 64 / 16], m![D = 64 % 16]>()
         .commit_trim::<m![D = 64 % 16]>()
-        .commit_view(rotate_half_k.view_mut().tile::<m![D], 64, m![D = 64 #{!} 128]>(0));
+        .commit_view(rotate_half_k.view_mut().tile::<m![D], 64>(0));
 
     let tcq: DmTensor<f32, Chip, Cluster, SliceN32, m![G, D]> = device
         .main

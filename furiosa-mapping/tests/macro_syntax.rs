@@ -143,6 +143,50 @@ fn test_remainder_as_factor() {
     assert_eq!(<m![Out % ({ Local })]>::to_value(), Local::to_value());
 }
 
+/// An axis type with generic arguments is an axis in every position that names one.
+#[test]
+fn test_generic_axis_types() {
+    struct Windows<A, const LEN: usize>(PhantomData<A>);
+    impl<A: AxisName, const LEN: usize> AxisName for Windows<A, LEN> {
+        const NAME: Ident = Ident::new("Windows");
+        const SIZE: usize = A::SIZE / LEN;
+    }
+    struct Chunks<A>(PhantomData<A>);
+    impl<A: AxisName> AxisName for Chunks<A> {
+        const NAME: Ident = Ident::new("Chunks");
+        const SIZE: usize = A::SIZE;
+    }
+    axes![A = 64, B = 2];
+    const LEN: usize = 8;
+    type Nested = Chunks<Windows<A, 8>>;
+
+    assert_eq!(<m![Chunks<Windows<A, 8>>]>::to_value(), Symbol::<Nested>::to_value());
+    assert_eq!(
+        <m![Chunks<Windows<A, { LEN }>>, [B, Chunks<B>]]>::to_value(),
+        <m![{ Symbol<Nested> }, B, { Symbol<Chunks<B>> }]>::to_value(),
+    );
+    assert_eq!(<m![A / Windows<A, 8>]>::to_value(), <m![A / 8]>::to_value());
+    assert_eq!(<m![A % Windows<A, 8>]>::to_value(), <m![A % 8]>::to_value());
+    assert_eq!(
+        <m![A = Chunks<B> # Chunks<A>]>::to_value(),
+        <m![A = 2 # 64]>::to_value()
+    );
+    assert_eq!(<m![B #{!} Chunks<A>]>::to_value(), <m![B #{!} 64]>::to_value());
+    assert_eq!(<m![Windows<A, 8> / 4]>::SIZE, 2);
+
+    let at = 5;
+    assert_eq!(
+        i![Chunks<Windows<A, 8>>: at, B: 1],
+        <m![Chunks<Windows<A, 8>>, B]>::map(11)
+    );
+    assert_eq!(i![A / Windows<A, 8>: 1 << 2], i![A / 8: 4]);
+
+    fn position<C: AxisName>(at: usize) -> Cell {
+        i![Chunks<C>: at]
+    }
+    assert_eq!(position::<Windows<A, 8>>(at), i![Chunks<Windows<A, 8>>: at]);
+}
+
 /// `axes![]` accepts trailing commas in any position.
 #[test]
 fn test_axes_macro_trailing_comma_accepted() {

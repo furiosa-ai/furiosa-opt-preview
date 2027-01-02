@@ -34,10 +34,8 @@ pub fn bounded_dynamic_expert_loop(
     let active_experts = active_experts.to_spm(&mut device.tdma);
     for group in 0..Group::SIZE {
         if group < active_experts {
-            let source = input.view().tile::<m![Group], 1, m![1 # { Group::SIZE }, Width]>(group);
-            let target = output
-                .view_mut()
-                .tile::<m![Group], 1, m![1 #{!} { Group::SIZE }, Width]>(group);
+            let source = input.view().tile::<m![Group], 1>(group);
+            let target = output.view_mut().tile::<m![Group], 1>(group);
             device
                 .main
                 .begin(source)
@@ -68,10 +66,8 @@ pub fn unrolled_bounded_dynamic_expert_loop(
     #[unroll]
     for group in 0..Group::SIZE {
         if group < active_experts {
-            let source = input.view().tile::<m![Group], 1, m![1 # { Group::SIZE }, Width]>(group);
-            let target = output
-                .view_mut()
-                .tile::<m![Group], 1, m![1 #{!} { Group::SIZE }, Width]>(group);
+            let source = input.view().tile::<m![Group], 1>(group);
+            let target = output.view_mut().tile::<m![Group], 1>(group);
             device
                 .main
                 .begin(source)
@@ -97,9 +93,7 @@ pub fn runtime_scalar_indexed_copy(
     let input = input.to_dm::<Cluster, m![Slice], m![Group, Width]>(&mut device.tdma);
     let mut output = DmTensor::<i32, Chip, Cluster, m![Slice], m![Width]>::new();
     let selected_group = selected_group.to_spm(&mut device.tdma);
-    let source = input
-        .view()
-        .tile::<m![Group], 1, m![1 # { Group::SIZE }, Width]>(selected_group);
+    let source = input.view().tile::<m![Group], 1>(selected_group);
     device
         .main
         .begin(source)
@@ -129,9 +123,7 @@ pub fn bounded_dynamic_matmul(
     let active_experts = active_experts.to_spm(&mut device.tdma);
     for expert in 0..Expert::SIZE {
         if expert < active_experts {
-            let weight_group = weight
-                .view()
-                .tile::<m![Expert], 1, m![1 # { Expert::SIZE }, MatmulOut, MatmulRed]>(expert);
+            let weight_group = weight.view().tile::<m![Expert], 1>(expert);
             let weight_trf: TrfTensor<bf16, Chip, Cluster, m![Slice], m![MatmulOut], m![MatmulRed]> = device
                 .sub
                 .begin(weight_group)
@@ -149,11 +141,7 @@ pub fn bounded_dynamic_matmul(
                 .contract_time::<m![1]>()
                 .contract_lane::<m![1], m![MatmulOut]>(LaneMode::Interleaved)
                 .commit_trim::<m![MatmulOut]>()
-                .commit_view(
-                    output
-                        .view_mut()
-                        .tile::<m![Expert], 1, m![1 #{!} { Expert::SIZE }, MatmulOut]>(expert),
-                );
+                .commit_view(output.view_mut().tile::<m![Expert], 1>(expert));
         }
     }
     output.to_hbm(&mut device.tdma)

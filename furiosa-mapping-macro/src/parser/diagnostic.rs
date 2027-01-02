@@ -45,6 +45,9 @@ pub(super) fn from_parse_error(error: ParseError, mode: LexerMode) -> syn::Error
                 mode.name()
             ),
         ),
+        LalrpopError::User {
+            error: LexicalError::UnclosedGenerics { axis, span },
+        } => syn::Error::new(span, format!("unclosed `<` in the generic arguments of axis `{axis}`")),
     }
 }
 
@@ -134,6 +137,14 @@ mod tests {
             2..3,
             "unsupported token `+` in mapping syntax; use mapping operators or wrap a Rust expression in braces",
         );
+    }
+
+    #[test]
+    fn unclosed_generics_name_their_axis() {
+        let message = "unclosed `<` in the generic arguments of axis `Foo`";
+        assert_mapping_error("A, Foo<Bar<C>", 6..7, message);
+        assert_mapping_error("[Foo<Bar], A", 4..5, message);
+        assert_index_error("Foo<Bar: 0", 3..4, message);
     }
 
     #[test]

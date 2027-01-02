@@ -582,7 +582,7 @@ mod tests {
             ));
             dst.view_mut()
                 .scatter::<m![SmallRows], m![1 # 64, D]>()
-                .by_byte_offsets(offsets.view().tile::<m![Outer], 1, m![1 # { Outer::SIZE }, K]>(row))
+                .by_byte_offsets(offsets.view().tile::<m![Outer], 1>(row))
                 .from_dm(&mut device.tdma, updates);
         }
 

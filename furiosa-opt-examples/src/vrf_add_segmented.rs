@@ -32,8 +32,8 @@ fn vrf_add_kernel_segmented(
         .to_vrf();
 
     for i in 0..2 {
-        let lhs_dm_view = lhs_dm.view().tile::<m![A % 2], 1, m![A % 2 = 1 # 2, B]>(i);
-        let out_view = out.view_mut().tile::<m![A % 2], 1, m![A % 2 = 1 #{!} 2, B]>(i);
+        let lhs_dm_view = lhs_dm.view().tile::<m![A % 2], 1>(i);
+        let out_view = out.view_mut().tile::<m![A % 2], 1>(i);
 
         // Perform addition: lhs_dm + rhs_vrf using vector engine
         device

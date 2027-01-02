@@ -22,8 +22,8 @@ fn transpose_rows<const N: usize>(
     output: &mut HbmTensor<i8, m![1], m![B, A]>,
 ) {
     for b in 0..N {
-        let input_slice = input.tile::<m![B], 1, m![A, 1 # 32]>(b);
-        let output_slice = output.view_mut().tile::<m![B], 1, m![1 #{!} 32, A]>(b);
+        let input_slice = input.tile::<m![B], 1>(b);
+        let output_slice = output.view_mut().tile::<m![B], 1>(b);
         input_slice.to_hbm_view(&mut device.tdma, output_slice);
     }
 }

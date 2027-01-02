@@ -26,11 +26,8 @@ pub fn runtime_rows_fold(
             .vector_final()
             .commit_trim::<m![H % 8]>()
             .commit_prefix::<m![Rows], _, _>(result.view_mut(), count.extent::<m![Rows]>() + part);
-        result.view().to_hbm_view(
-            &mut ctx.tdma,
-            output
-                .view_mut()
-                .tile::<m![Part], 1, m![Part = 1 #{!} Part, Rows, H]>(part),
-        );
+        result
+            .view()
+            .to_hbm_view(&mut ctx.tdma, output.view_mut().tile::<m![Part], 1>(part));
     }
 }

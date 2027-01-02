@@ -82,7 +82,6 @@ pub trait VeScalar: MaterializableScalar + sealed::Sealed {
     #[doc(hidden)]
     fn reduce_across<
         'l,
-        const BY: ReduceOp,
         const T: Tu,
         S: stage::IntraSliceStage + CanTransitionTo<stage::InterSliceReduce>,
         Chip: M,
@@ -96,22 +95,13 @@ pub trait VeScalar: MaterializableScalar + sealed::Sealed {
         FS: stage::Commitable,
     >(
         stream: VectorTensor<'l, T, S, Self, Chip, Cluster, Slice, Time, Packet, Stash, { IntraFirst }, FS, { Way8 }>,
+        by: ReduceOp,
     ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { IntraFirst }>;
 
     #[doc(hidden)]
-    fn reduce_first<
-        'l,
-        const BY: ReduceOp,
-        const T: Tu,
-        Chip: M,
-        Cluster: M,
-        Slice: M,
-        OutSlice: M,
-        Time: M,
-        OutTime: M,
-        Packet: M,
-    >(
+    fn reduce_first<'l, const T: Tu, Chip: M, Cluster: M, Slice: M, OutSlice: M, Time: M, OutTime: M, Packet: M>(
         stream: VectorInitTensor<'l, T, Self, Chip, Cluster, Slice, Time, Packet>,
+        by: ReduceOp,
     ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { InterFirst }>;
 }
 
@@ -171,7 +161,6 @@ macro_rules! reductions {
 
         fn reduce_across<
             'l,
-            const BY: ReduceOp,
             const T: Tu,
             S: stage::IntraSliceStage + CanTransitionTo<stage::InterSliceReduce>,
             Chip: M,
@@ -199,41 +188,24 @@ macro_rules! reductions {
                 FS,
                 { Way8 },
             >,
+            by: ReduceOp,
         ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { IntraFirst }> {
-            stream.vector_inter_slice_reduce::<OutSlice, OutTime>(
-                const {
-                    match BY {
-                        ReduceOp::Max => $across::Max,
-                        ReduceOp::Min => $across::Min,
-                        ReduceOp::Sum => $across::$sum,
-                    }
-                },
-            )
+            stream.vector_inter_slice_reduce::<OutSlice, OutTime>(match by {
+                ReduceOp::Max => $across::Max,
+                ReduceOp::Min => $across::Min,
+                ReduceOp::Sum => $across::$sum,
+            })
         }
 
-        fn reduce_first<
-            'l,
-            const BY: ReduceOp,
-            const T: Tu,
-            Chip: M,
-            Cluster: M,
-            Slice: M,
-            OutSlice: M,
-            Time: M,
-            OutTime: M,
-            Packet: M,
-        >(
+        fn reduce_first<'l, const T: Tu, Chip: M, Cluster: M, Slice: M, OutSlice: M, Time: M, OutTime: M, Packet: M>(
             stream: VectorInitTensor<'l, T, Self, Chip, Cluster, Slice, Time, Packet>,
+            by: ReduceOp,
         ) -> VectorInterSliceReduceTensor<'l, T, Self, Chip, Cluster, OutSlice, OutTime, Packet, { InterFirst }> {
-            stream.vector_inter_slice_reduce::<OutSlice, OutTime>(
-                const {
-                    match BY {
-                        ReduceOp::Max => $across::Max,
-                        ReduceOp::Min => $across::Min,
-                        ReduceOp::Sum => $across::$sum,
-                    }
-                },
-            )
+            stream.vector_inter_slice_reduce::<OutSlice, OutTime>(match by {
+                ReduceOp::Max => $across::Max,
+                ReduceOp::Min => $across::Min,
+                ReduceOp::Sum => $across::$sum,
+            })
         }
     };
 }

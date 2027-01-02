@@ -699,18 +699,16 @@ pub fn gather_spm_split_index(
     for c in 0..<m![Indices / 32]>::SIZE {
         let chunk_spm: SpmTensor<i32, Chip, BroadcastCluster, DummyPe, m![IdxRows, Indices % 32]> = index_dm
             .view()
-            .tile::<m![Indices / 32], 1, m![Indices = 1 # 4, Indices % 32]>(c)
+            .tile::<m![Indices / 32], 1>(c)
             .to_spm::<DummyPe, m![IdxRows, Indices % 32]>(&mut device.tdma);
         let values: DmTensor<bf16, Chip, PaddedCluster, Slice, m![Indices % 2, Width]> = table
             .gather::<m![Rows], m![Width]>()
             .by_positions::<m![IdxRows, Indices % 32]>(&chunk_spm)
             .to_dm(&mut device.tdma);
 
-        values.view().to_hbm_view(
-            &mut device.tdma,
-            out.view_mut()
-                .tile::<m![Indices / 32], 1, m![IdxRows, Indices = 1 #{!} 4, Indices % 32, Width]>(c),
-        );
+        values
+            .view()
+            .to_hbm_view(&mut device.tdma, out.view_mut().tile::<m![Indices / 32], 1>(c));
     }
 
     out

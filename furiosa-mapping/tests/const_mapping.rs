@@ -18,12 +18,21 @@ type Coordinates = BTreeMap<&'static str, usize>;
 /// past their extent or the axis's end there is no cell.
 fn coordinates(mapping: &ConstMapping, mut at: usize) -> Result<Coordinates, PaddingKind> {
     let (mut digits, mut axes) = (BTreeMap::<_, usize>::new(), BTreeMap::<_, usize>::new());
-    let mut padding = None;
     let mut past = false;
-    for factor in mapping.factors().iter().rev() {
+    let mut inside = mapping.size();
+    assert!(at < inside, "an element past the mapping");
+    for factor in mapping.factors() {
+        if let Factor::Padding { kind, live, extent } = *factor {
+            inside = inside / extent * live;
+            if at >= inside {
+                return Err(kind);
+            }
+            continue;
+        }
         let extent = factor.extent();
-        let digit = at % extent;
-        at /= extent;
+        inside /= extent;
+        let digit = at / inside;
+        at %= inside;
         match *factor {
             Factor::Axis { name, size, stride, .. } => {
                 let sum = digits.entry((name.as_str(), size, stride, extent)).or_default();
@@ -32,18 +41,16 @@ fn coordinates(mapping: &ConstMapping, mut at: usize) -> Result<Coordinates, Pad
                 *coordinate += digit * stride;
                 past |= *sum >= extent || *coordinate >= size;
             }
-            Factor::Padding { kind, .. } if digit > 0 => padding = Some(kind),
             Factor::Padding { .. } | Factor::Copies { .. } => {}
             Factor::Opaque { .. } => panic!("an opaque factor has no coordinates"),
         }
     }
-    assert_eq!(at, 0, "an element past the mapping");
     let mut found = Coordinates::new();
     for ((name, _), coordinate) in axes {
         *found.entry(name).or_default() += coordinate;
     }
     found.retain(|_, value| *value > 0);
-    padding.or(past.then_some(PaddingKind::Bottom)).map_or(Ok(found), Err)
+    if past { Err(PaddingKind::Bottom) } else { Ok(found) }
 }
 
 /// Every element of `CONST` is the cell that the mapping itself places there.
@@ -69,6 +76,51 @@ fn reflects_the_cells_of_a_mapping() {
     assert_reflects::<m![X, X]>();
     assert_reflects::<m![Y / 2, Y % 4]>();
     assert_reflects::<m![Inner, { Symbol<other::Inner> }]>();
+}
+
+/// Padding to no multiple of what is inside keeps every cell, under any operator that cuts no digit.
+#[test]
+fn reflects_uneven_padding() {
+    assert_reflects::<m![Three # 8]>();
+    assert_reflects::<m![Three #{!} 8, X]>();
+    assert_reflects::<m![X, Three # 8]>();
+    assert_reflects::<m![[X, Three] #{0} 32, Inner % 2]>();
+    assert_reflects::<m![Row = 3 # 4, 2]>();
+    assert_reflects::<m![Row % 8 # 12]>();
+    assert_reflects::<m![[Three # 8, X] #{!} 40]>();
+    assert_reflects::<m![[Three # 8, X] # 40]>();
+    assert_reflects::<m![[Three # 8, X] % 4, [Three # 8, X] / 4]>();
+    assert_reflects::<m![[Outer, Three # 8] % 8, [Outer, Three # 8] / 8]>();
+    assert_reflects::<m![Three # 8 / 4, Three # 8 % 4]>();
+    assert_reflects::<m![Three # 6 = 5]>();
+    assert_reflects::<m![[X, Three] # 32 = 12]>();
+    assert_reflects::<m![[X, Three] # 32 = 20]>();
+}
+
+/// A split or a prefix of uneven padding is refused where it would move a cell.
+#[test]
+fn splits_uneven_padding_only_into_its_cells() {
+    for whole in [
+        <m![Three # 8]>::CONST,
+        <m![Three #{!} 8, X]>::CONST,
+        <m![Outer, Three # 8]>::CONST,
+        <m![[Outer, Three] # 16]>::CONST,
+        <m![X = 2, [Row % 2] # 3]>::CONST,
+        <m![[X, Three # 4] #{0} 24]>::CONST,
+    ] {
+        for size in 1..=whole.size() {
+            if let Some(prefix) = whole.try_prefix(size) {
+                assert_eq!(prefix.size(), size);
+                assert!((0..size).all(|at| coordinates(&prefix, at) == coordinates(&whole, at)));
+            }
+            if let Some((outer, inner)) = whole.try_split_tail(size) {
+                assert_eq!((outer.size() * size, inner.size()), (whole.size(), size));
+                assert!(outer.concat(inner).eq(whole), "{whole:?} at {size}");
+            }
+        }
+        assert!(whole.try_split_tail(whole.size()).is_some() && whole.try_split_tail(1).is_some());
+    }
+    assert!(<m![X = 2, [Row % 2] # 3]>::CONST.try_split_tail(2).is_none());
 }
 
 /// Two spellings of one mapping are equal, whatever digits they are written in.
@@ -199,7 +251,19 @@ fn relabels_only_what_reads_alike() {
         <m![3]>::CONST,
         <m![1 # 2]>::CONST,
     ];
-    for factors in [&binary[..], &mixed[..]] {
+    let uneven = [
+        <m![Three # 4]>::CONST,
+        <m![Three #{!} 4]>::CONST,
+        <m![Twelve / 4 # 4]>::CONST,
+        <m![Twelve % 3 # 4]>::CONST,
+        <m![X]>::CONST,
+        <m![X = 3 # 4]>::CONST,
+        <m![X = 3]>::CONST,
+        <m![X = 2 # 3]>::CONST,
+        <m![3 # 4]>::CONST,
+        <m![1 # 2]>::CONST,
+    ];
+    for factors in [&binary[..], &mixed[..], &uneven[..]] {
         let pairs = || factors.iter().flat_map(|a| factors.iter().map(|b| a.concat(*b)));
         let mappings = pairs().flat_map(|a| factors.iter().map(move |b| a.concat(*b)));
         let mappings: Vec<_> = mappings.collect();
@@ -236,6 +300,14 @@ fn relabels_digits_in_place() {
         (<m![4, Inner]>::CONST, <m![4, Y]>::CONST, 32),
         (<m![8, Row % 8]>::CONST, <m![Row]>::CONST, 8),
         (<m![Row]>::CONST, <m![Row / 8, Row % 8]>::CONST, 64),
+        (<m![Three # 8]>::CONST, <m![Three # 8]>::CONST, 8),
+        (<m![Three # 8]>::CONST, <m![Row = 3 # 8]>::CONST, 8),
+        (<m![Three # 8, X]>::CONST, <m![Three # 8, Outer]>::CONST, 32),
+        (<m![Outer, Three # 8]>::CONST, <m![X, Three # 8]>::CONST, 32),
+        (<m![[Outer, Three] # 16]>::CONST, <m![[X, Row = 3] # 16]>::CONST, 16),
+        (<m![[Outer, Three] # 16]>::CONST, <m![Row = 12 # 16]>::CONST, 16),
+        (<m![[Three, Outer] # 32]>::CONST, <m![Three # 8, X]>::CONST, 32),
+        (<m![4, Three # 8]>::CONST, <m![X, Three # 8]>::CONST, 8),
     ] {
         assert!(from.relabels(to, unit), "{:?} as {:?}", from.factors(), to.factors());
     }
@@ -281,13 +353,92 @@ fn relabels_digits_in_place() {
         ),
         ("one name for two digits", <m![Outer, 4]>::CONST, <m![X, X]>::CONST, 4),
         (
+            "another live extent",
+            <m![Three # 8]>::CONST,
+            <m![Row = 5 # 8]>::CONST,
+            8,
+        ),
+        (
+            "another uneven padding",
+            <m![Three #{!} 8]>::CONST,
+            <m![Three # 8]>::CONST,
+            8,
+        ),
+        (
+            "uneven padding as values",
+            <m![Three # 8]>::CONST,
+            <m![Inner]>::CONST,
+            8,
+        ),
+        (
+            "values as uneven padding",
+            <m![Inner]>::CONST,
+            <m![Three # 8]>::CONST,
+            8,
+        ),
+        (
+            "padding of another part",
+            <m![X, Three # 8]>::CONST,
+            <m![[X, Three] # 32]>::CONST,
+            32,
+        ),
+        (
             "cells without digits",
-            <m![Three # 8]>::CONST,
-            <m![Three # 8]>::CONST,
+            <m![[Outer, Three] = 8]>::CONST,
+            <m![[Outer, Three] = 8]>::CONST,
             8,
         ),
     ] {
         assert!(!from.relabels(to, unit), "{why}");
+    }
+}
+
+/// A tile keeps the cells of its window and the padding around them, and holes the rest.
+#[test]
+fn tiles_a_part_in_place() {
+    use PaddingKind::{Bottom, Top, Zero};
+    let (whole, row) = (<m![Outer, Row, Inner]>::CONST, <m![Row]>::CONST);
+    for (tile, want) in [
+        (whole.tile(row, 1, Top), <m![Outer, 1 # 64, Inner]>::CONST),
+        (whole.tile(row, 16, Bottom), <m![Outer, Row = 16 #{!} 64, Inner]>::CONST),
+        (whole.tile(row, 5, Zero), <m![Outer, Row = 5 #{0} 64, Inner]>::CONST),
+        (whole.tile(row, 64, Top), whole),
+        (
+            whole.tile(<m![Row / 8]>::CONST, 3, Top),
+            <m![Outer, Row / 8 = 3 # 8, Row % 8, Inner]>::CONST,
+        ),
+        (
+            whole.tile(<m![Row % 8]>::CONST, 2, Top),
+            <m![Outer, Row / 8, Row % 8 = 2 # 8, Inner]>::CONST,
+        ),
+        (whole.tile(<m![1]>::CONST, 1, Top), whole),
+        // The padding of a narrowed axis stays, around the part or within it.
+        (
+            <m![X, Three # 8, Inner]>::CONST.tile(<m![Three]>::CONST, 2, Bottom),
+            <m![X, Three = 2 #{!} 3 # 8, Inner]>::CONST,
+        ),
+        (
+            <m![X, Three # 8, Inner]>::CONST.tile(<m![Three # 8]>::CONST, 1, Bottom),
+            <m![X, 1 #{!} 8, Inner]>::CONST,
+        ),
+        (
+            <m![Row = 16 # 32, X]>::CONST.tile(<m![Row = 16 # 32]>::CONST, 8, Top),
+            <m![Row = 8 # 32, X]>::CONST,
+        ),
+    ] {
+        let tile = tile.expect("a part of the mapping");
+        assert!(tile.eq(want), "{tile:?} for {want:?}");
+    }
+    for (index, len) in [
+        (row, 0),
+        (row, 65),
+        (<m![1]>::CONST, 2),
+        (<m![Three]>::CONST, 1),
+        (<m![Row % 8, Row / 8]>::CONST, 1),
+        (<m![Row / 2, Inner / 2]>::CONST, 1),
+        (<m![64]>::CONST, 1),
+    ] {
+        assert!(whole.tile(index, len, Top).is_none(), "{index:?}");
     }
 }
 
@@ -362,10 +513,10 @@ fn refuses_one_name_of_two_sizes() {
 #[test]
 fn proves_nothing_of_opaque_cells() {
     axes![Five = 5];
-    let opaque = <m![Three # 8]>::CONST;
+    let opaque = <m![[Outer, Three] = 8]>::CONST;
     for other in [
-        <m![Three # 8]>::CONST,
-        <m![Five # 8]>::CONST,
+        opaque,
+        <m![[X, Five] = 8]>::CONST,
         <m![1 # 8]>::CONST,
         <m![8]>::CONST,
         <m![Three]>::CONST,
@@ -378,7 +529,7 @@ fn proves_nothing_of_opaque_cells() {
     assert!(!<m![8]>::CONST.contains_map(opaque) && !<m![1 # 8]>::CONST.contains_map(opaque));
     assert!(opaque.holds(Factor::axis::<Three>()) && <m![Three]>::CONST.shares_axis(opaque));
 
-    let rows = <m![Three # 8, X]>::CONST;
+    let rows = <m![[Outer, Three] = 8, X]>::CONST;
     assert!(rows.try_split_tail(8).is_none() && rows.try_prefix(8).is_none());
     let (outer, inner) = rows.try_split_tail(4).unwrap();
     assert!(outer.size() == 8 && inner.eq(<m![X]>::CONST));
@@ -414,6 +565,38 @@ fn contains_a_factor_of_its_own_kind() {
     assert!(<m![8]>::CONST.contains_map(<m![4]>::CONST) && !<m![4]>::CONST.contains_map(<m![8]>::CONST));
 }
 
+/// Uneven padding is contained in padding that pads each part at least as far.
+#[test]
+fn contains_padding_of_a_smaller_ratio() {
+    let uneven = <m![Three # 8]>::CONST;
+    assert!(uneven.contains_map(uneven) && uneven.contains_map(<m![Three # 6]>::CONST));
+    assert!(!uneven.contains_map(<m![Three # 9]>::CONST) && !uneven.contains_map(<m![Three #{!} 8]>::CONST));
+}
+
+/// Uneven padding has an end, and no extent that could be multiplied into one.
+#[test]
+fn uneven_padding_has_no_extent() {
+    let padding = |mapping: ConstMapping| mapping.factors()[0];
+    assert_eq!(padding(<m![Three # 6]>::CONST).extent(), 2);
+    let uneven = padding(<m![Three # 8]>::CONST);
+    assert_eq!((uneven.end(3), uneven.end(12)), (8, 32));
+    assert!(std::panic::catch_unwind(|| uneven.extent()).is_err());
+}
+
+/// A part that no axis shares leaves with its padding, and not where it would cut that padding.
+#[test]
+fn parts_disjoint_axes_around_uneven_padding() {
+    let rows = <m![Three # 8, X]>::CONST;
+    let (outer, inner) = rows.split_leading_disjoint(<m![X]>::CONST);
+    assert!(outer.eq(<m![Three # 8]>::CONST) && inner.eq(<m![X]>::CONST));
+    let (outer, inner) = rows.split_leading_disjoint(<m![Three]>::CONST);
+    assert!(outer.is_empty() && inner.eq(rows));
+    let (outer, inner) = rows.split_trailing_disjoint(<m![Three]>::CONST);
+    assert!(outer.eq(<m![Three # 8]>::CONST) && inner.eq(<m![X]>::CONST));
+    let (outer, inner) = <m![[X, Three] # 32]>::CONST.split_trailing_disjoint(<m![X]>::CONST);
+    assert!(inner.is_empty() && outer.eq(<m![[X, Three] # 32]>::CONST));
+}
+
 /// A digit is contained only in those whose steps reach each of its own.
 #[test]
 fn contains_a_digit_of_whole_steps() {
@@ -446,7 +629,6 @@ fn takes_mappings_without_elements() {
 #[test]
 fn an_operator_that_cuts_digits_is_opaque() {
     for (cut, size) in [
-        (<m![Three # 8]>::CONST, 8),
         (<m![[Three, Outer] / 6]>::CONST, 2),
         (<m![[Three, Outer] % 6]>::CONST, 6),
         (<m![[Outer, Three] = 4]>::CONST, 4),

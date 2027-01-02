@@ -1,7 +1,7 @@
 //! Tests for `config_tile`: what a tile view must state, and what it may not.
 
 use furiosa_mapping::*;
-use furiosa_opt_lower::{TileError, TileInput, TileMappingInput, config_tile, tile_mapping};
+use furiosa_opt_lower::{IndexMapping, TileError, TileInput, TileMappingInput, config_tile, tile_mapping};
 
 axes![L1 = 192, L2 = 384, L5 = 256, B = 4096, A = 8, I = 3, Z = 24, One = 1];
 
@@ -65,7 +65,22 @@ fn derives_the_tile_mapping_without_an_expected_type() {
     })
     .unwrap();
 
-    assert_eq!(mapping, <m![I = 1 # 3, A]>::to_value().normalize());
+    assert_eq!(mapping.normalize(), <m![I = 1 # 3, A]>::to_value().normalize());
+}
+
+/// A tile of an index list is an index list: its hole stays apart from the padding that a list may not
+/// have.
+#[test]
+fn a_tile_of_an_index_list_keeps_its_domain() {
+    let tile = tile_mapping(TileMappingInput {
+        index: <m![A]>::to_value(),
+        element: <m![A, I]>::to_value(),
+        len: 1,
+        hole_fill: PaddingKind::Top,
+    })
+    .unwrap();
+
+    assert_eq!(IndexMapping::ByteOffsets(&tile).domain(), Ok(<m![I]>::to_value()));
 }
 
 /// A tile must state every padding the split leaves, its own hole and the base layout's alike.

@@ -344,11 +344,9 @@ async fn measure<Count: Layout>(
 #[device(chip = 1)]
 fn write_block(device: &mut Device, pool: &mut Pool, index: &HbmScalar<usize>, block: &BlockTensor) {
     let at = index.to_spm(&mut device.tdma);
-    block.view().to_hbm_view(
-        &mut device.tdma,
-        pool.view_mut()
-            .tile::<m![Capacity], 1, m![Capacity = 1 #{!} Capacity, Block, Width]>(at),
-    );
+    block
+        .view()
+        .to_hbm_view(&mut device.tdma, pool.view_mut().tile::<m![Capacity], 1>(at));
 }
 
 #[device(chip = 1)]
@@ -356,7 +354,7 @@ fn read_block(device: &mut Device, pool: &Pool, index: &HbmScalar<usize>) -> Blo
     let at = index.to_spm(&mut device.tdma);
     let mut output = BlockTensor::new();
     pool.view()
-        .tile::<m![Capacity], 1, m![Capacity = 1 # Capacity, Block, Width]>(at)
+        .tile::<m![Capacity], 1>(at)
         .to_hbm_view(&mut device.tdma, output.view_mut());
     output
 }

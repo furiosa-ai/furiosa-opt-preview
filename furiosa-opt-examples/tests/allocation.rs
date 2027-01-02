@@ -14,13 +14,8 @@ mod allocation {
         source.view().to_hbm_view(&mut device.tdma, blocks[index].view_mut());
         source
             .view()
-            .tile::<m![Rows], 1, m![Rows = 1 # 4, Width]>(0)
-            .to_hbm_view(
-                &mut device.tdma,
-                blocks[index]
-                    .view_mut()
-                    .tile::<m![Rows], 1, m![Rows = 1 #{!} 4, Width]>(3),
-            );
+            .tile::<m![Rows], 1>(0)
+            .to_hbm_view(&mut device.tdma, blocks[index].view_mut().tile::<m![Rows], 1>(3));
     }
 
     #[device(chip = 1)]
@@ -76,7 +71,7 @@ mod allocation {
     fn gather(device: &mut Device, table: &Block, offsets: &HbmTensor<i32, m![1], m![Picked]>) -> Selected {
         table
             .view()
-            .tile::<m![Width / 128], 1, m![Rows, Width / 128 = 1 # 2, Width % 128]>(1)
+            .tile::<m![Width / 128], 1>(1)
             .gather::<m![Rows], m![Width / 128 = 1 # 2, Width % 128]>()
             .by_byte_offsets(offsets)
             .to_dm::<m![1 # 2], m![Picked, Width % 128 / 4], m![Width % 4]>(&mut device.tdma)

@@ -174,7 +174,8 @@ fn test_a_live_extent_that_does_not_divide_is_still_located() {
     );
 
     assert_eq!(table.find_axis(&<m![T # 8]>::to_value()), Ok(H::SIZE));
-    assert_eq!(table.window_axis(H::SIZE, 8, 1, PaddingKind::Top), Ok(one_position));
+    let window = table.window_axis(H::SIZE, 8, 1, PaddingKind::Top).unwrap();
+    assert_eq!(window.normalize(), one_position);
 }
 
 #[test]
@@ -485,7 +486,7 @@ fn test_narrows_the_located_axis() -> eyre::Result<()> {
 
     let windowed = table.window_axis(8 * H::SIZE, 4, 1, PaddingKind::Top)?;
 
-    assert_eq!(windowed, <m![1 # 4, Z # 32 % 8, H]>::to_value().normalize());
+    assert_eq!(windowed.normalize(), <m![1 # 4, Z # 32 % 8, H]>::to_value().normalize());
     Ok(())
 }
 

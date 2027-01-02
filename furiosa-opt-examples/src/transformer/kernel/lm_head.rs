@@ -15,9 +15,8 @@ pub(crate) fn forward(
     let mut logits: DmTensor<bf16, Chip, Cluster, Slice, m![Wp / 8192, Wp % 16]> = DmTensor::new();
 
     for i in 0..19 {
-        let weight: DmTensor<bf16, Chip, Cluster, Slice, m![Wp % 16, H]> = weight
-            .tile::<m![Wp / 8192], 1, m![1 # 19, Wp % 8192, H]>(i)
-            .to_dm(&mut device.tdma);
+        let weight: DmTensor<bf16, Chip, Cluster, Slice, m![Wp % 16, H]> =
+            weight.tile::<m![Wp / 8192], 1>(i).to_dm(&mut device.tdma);
 
         let weight_trf: TrfTensor<bf16, Chip, Cluster, Slice, m![Wp % 8], m![Wp / 8 % 2, H]> = device
             .sub
@@ -37,7 +36,7 @@ pub(crate) fn forward(
             .contract_lane::<m![Wp / 8 % 2], m![Wp % 8]>(LaneMode::Interleaved)
             .cast::<bf16, m![Wp % 8 # 16]>()
             .commit_trim::<m![Wp % 8]>()
-            .commit_view(logits.view_mut().tile::<m![Wp / 8192], 1, m![1 #{!} 19, Wp % 16]>(i));
+            .commit_view(logits.view_mut().tile::<m![Wp / 8192], 1>(i));
     }
 
     let logits: DmTensor<bf16, Chip, Cluster, m![Wp / 128 % 32, 1 # 8], m![Wp / 8192, Wp % 128]> = device

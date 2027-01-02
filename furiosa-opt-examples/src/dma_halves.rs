@@ -14,22 +14,22 @@ pub fn halves(
     input: &HbmTensor<bf16, m![1], m![Half, R, H]>,
 ) -> HbmTensor<bf16, m![1], m![Half, R, H]> {
     let mut owner: Owner = DmTensor::new();
-    input.view().tile::<m![Half], 1, m![Half = 1 # 2, R, H]>(0).to_dm_view(
-        &mut device.tdma,
-        owner.view_mut().tile::<m![Half], 1, m![Half = 1 #{!} 2, R, H]>(0),
-    );
-    input.view().tile::<m![Half], 1, m![Half = 1 # 2, R, H]>(1).to_dm_view(
-        &mut device.tdma,
-        owner.view_mut().tile::<m![Half], 1, m![Half = 1 #{!} 2, R, H]>(1),
-    );
+    input
+        .view()
+        .tile::<m![Half], 1>(0)
+        .to_dm_view(&mut device.tdma, owner.view_mut().tile::<m![Half], 1>(0));
+    input
+        .view()
+        .tile::<m![Half], 1>(1)
+        .to_dm_view(&mut device.tdma, owner.view_mut().tile::<m![Half], 1>(1));
     let mut output = HbmTensor::new();
-    owner.view().tile::<m![Half], 1, m![Half = 1 # 2, R, H]>(0).to_hbm_view(
-        &mut device.tdma,
-        output.view_mut().tile::<m![Half], 1, m![Half = 1 #{!} 2, R, H]>(0),
-    );
-    owner.view().tile::<m![Half], 1, m![Half = 1 # 2, R, H]>(1).to_hbm_view(
-        &mut device.tdma,
-        output.view_mut().tile::<m![Half], 1, m![Half = 1 #{!} 2, R, H]>(1),
-    );
+    owner
+        .view()
+        .tile::<m![Half], 1>(0)
+        .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Half], 1>(0));
+    owner
+        .view()
+        .tile::<m![Half], 1>(1)
+        .to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![Half], 1>(1));
     output
 }

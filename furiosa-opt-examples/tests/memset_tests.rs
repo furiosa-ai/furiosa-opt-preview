@@ -7,8 +7,8 @@
 //! input is `m![A, B]`; the 2-cluster relayout reads it back as `m![A / 2, A % 2, B]` (`OutMap`).
 
 use furiosa_opt_examples::memset::{
-    A, B, memset_alias_bf16, memset_bf16_one, memset_f8e4m3_one, memset_f32_one_half, memset_i4_neg_one,
-    memset_i8_neg_one, memset_i16_300, memset_i32_zero,
+    A, B, memset_alias_bf16, memset_bf16_one, memset_bf16_repeated, memset_f8e4m3_one, memset_f32_one_half,
+    memset_i4_neg_one, memset_i8_neg_one, memset_i16_300, memset_i32_zero,
 };
 use furiosa_opt_std::prelude::*;
 
@@ -100,4 +100,12 @@ whole_region_answer_test!(
     memset_alias_bf16,
     (0..<m![A, B]>::SIZE).map(|_| bf16::from_f32(1.0)).collect(),
     bf16::from_f32(3.0),
+);
+// A fill value carried by a struct into a function.
+whole_region_answer_test!(
+    test_memset_bf16_repeated,
+    bf16,
+    memset_bf16_repeated,
+    (0..<m![A, B]>::SIZE).map(|i| bf16::from_f32(2.0 + i as f32)).collect(),
+    bf16::from_f32(1.0),
 );

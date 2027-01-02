@@ -24,7 +24,7 @@ impl ConstMapping {
             if !self.backs(to, i, at, unit) {
                 return false;
             }
-            at *= to.factors[i].extent();
+            at = to.factors[i].end(at);
         }
         true
     }
@@ -32,14 +32,14 @@ impl ConstMapping {
     /// Whether factor `index` of `to`, which steps `at` elements, reads what lies there.
     const fn backs(self, to: Self, index: usize, at: usize, unit: usize) -> bool {
         let factor = to.factors[index];
-        let end = at * factor.extent();
+        let end = factor.end(at);
         let held = self.holds(factor);
         let mut start = 1;
         let mut i = self.len;
         while i > 0 {
             i -= 1;
             let source = self.factors[i];
-            let stop = start * source.extent();
+            let stop = source.end(start);
             if start < end && at < stop {
                 let low = if start > at { start } else { at };
                 let high = if stop < end { stop } else { end };
@@ -58,11 +58,7 @@ impl ConstMapping {
                     }
                     (Factor::Axis { .. }, Factor::Axis { .. }) if !held => {}
                     (Factor::Axis { .. }, Factor::Axis { .. }) => {
-                        if !aligned
-                            || !source
-                                .slice(low / start, high / start)
-                                .eq(factor.slice(low / at, high / at))
-                        {
+                        if !aligned || !source.slice(start, low, high).eq(factor.slice(at, low, high)) {
                             return false;
                         }
                     }
@@ -70,7 +66,7 @@ impl ConstMapping {
                     (Factor::Copies { .. }, Factor::Axis { .. })
                         if unit > 0 && low >= unit && low.is_multiple_of(unit) =>
                     {
-                        if held && !(aligned && self.disjoint_factor(factor.slice(low / at, high / at))) {
+                        if held && !(aligned && self.disjoint_factor(factor.slice(at, low, high))) {
                             return false;
                         }
                     }

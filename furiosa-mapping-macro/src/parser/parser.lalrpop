@@ -9,7 +9,7 @@ extern {
 
     enum crate::parser::lexer::Token {
         // --- Literals ---
-        "Symbol" => crate::parser::lexer::Token::Symbol(<String>),
+        "Symbol" => crate::parser::lexer::Token::Symbol(<proc_macro2::TokenStream>),
         "Nat"    => crate::parser::lexer::Token::Nat(<usize>),
         "Expr"   => crate::parser::lexer::Token::Expr(<proc_macro2::TokenStream>),
         "Escaped" => crate::parser::lexer::Token::Escaped(<proc_macro2::TokenStream>),
@@ -90,7 +90,7 @@ Comma<T>: Vec<T> = {
     }
 };
 
-Symbol: String = "Symbol" => <>;
+Symbol: proc_macro2::TokenStream = "Symbol" => <>;
 Nat: usize = "Nat" => <>;
 // A numeric operator argument: a literal, or an escaped `{ const_expr }` (e.g. `# { Out::SIZE }`).
 // Only valid after `/ % = #`; a bare `{ .. }` in atom position stays an escaped mapping.

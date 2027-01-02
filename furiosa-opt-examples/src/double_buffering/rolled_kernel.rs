@@ -17,7 +17,7 @@ pub fn rolled(
     let mut output: DmTensor<bf16, Chip, Cluster, Slice, m![Group, Out]> = DmTensor::new();
 
     for g in 0..Group::SIZE {
-        let weight_group = weight.view().tile::<m![Group], 1, m![1 # 20, Out, Red]>(g);
+        let weight_group = weight.view().tile::<m![Group], 1>(g);
         let weight_trf: TrfTensor<bf16, Chip, Cluster, Slice, m![Out], m![Red]> = device
             .sub
             .begin(weight_group)
@@ -36,7 +36,7 @@ pub fn rolled(
             .contract_lane::<m![1], m![Out]>(LaneMode::Interleaved)
             .cast::<bf16, m![Out # 16]>()
             .commit_trim::<m![Out]>()
-            .commit_view(output.view_mut().tile::<m![Group], 1, m![1 #{!} 20, Out]>(g));
+            .commit_view(output.view_mut().tile::<m![Group], 1>(g));
     }
 
     let mut result = HbmTensor::<bf16, Chip, m![Tok, Group, Out]>::new();

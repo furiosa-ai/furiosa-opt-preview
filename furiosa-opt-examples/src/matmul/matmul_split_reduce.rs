@@ -51,11 +51,11 @@ fn contraction_tile(
 ) -> Accumulator {
     let lhs = lhs
         .view()
-        .tile::<m![B / 512], 1, m![A, 1 # 4, B % 512]>(tile)
+        .tile::<m![B / 512], 1>(tile)
         .to_dm::<Cluster, m![A / 64 % 8, B / 16 % 32], m![A % 64, B % 16]>(&mut device.tdma);
     let rhs = rhs
         .view()
-        .tile::<m![B / 512], 1, m![1 # 4, B % 512]>(tile)
+        .tile::<m![B / 512], 1>(tile)
         .to_dm::<Cluster, m![A / 64 % 8, B / 16 % 32], m![B % 16]>(&mut device.tdma);
     let rhs: TrfTensor<i8, Chip, Cluster, m![A / 64 % 8, B / 16 % 32], m![1], m![B % 16 # 32]> = device
         .sub

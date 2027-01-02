@@ -57,7 +57,7 @@ mod slices {
         source.view().to_hbm_view(&mut device.tdma, copied.view_mut());
         copied
             .view()
-            .tile::<m![Copies], 1, m![Copies = 1 # Copies, Count]>(Copies::SIZE - 1)
+            .tile::<m![Copies], 1>(Copies::SIZE - 1)
             .to_hbm_view(&mut device.tdma, index.view_mut());
         let values: BlockValues = blocks
             .gather::<m![1], m![Block, Width]>()
@@ -304,7 +304,7 @@ mod batched_slices {
         let mut selected: HbmTensor<i32, m![1], m![Rows]> = HbmTensor::new();
         lengths
             .view()
-            .tile::<m![Windows], 1, m![Rows, Windows = 1 # Windows]>(1)
+            .tile::<m![Windows], 1>(1)
             .to_hbm_view(&mut device.tdma, selected.view_mut());
         let values = blocks
             .gather::<m![1], m![Block, Width]>()
@@ -319,7 +319,7 @@ mod batched_slices {
         let mut selected: HbmTensor<i32, m![1], m![Rows]> = HbmTensor::new();
         lengths
             .view()
-            .tile::<m![Windows], 1, m![Rows, Windows = 1 # Windows]>(1)
+            .tile::<m![Windows], 1>(1)
             .to_hbm_view(&mut device.tdma, selected.view_mut());
         let values = blocks
             .gather::<m![1], m![Block, Width]>()

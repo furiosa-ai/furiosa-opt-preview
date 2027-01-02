@@ -74,11 +74,8 @@ fn transpose_row(
     output: &mut HbmTensor<i8, Chip, m![TB, TA]>,
     row: usize,
 ) {
-    let source = input.tile::<m![TB], 1, m![TA, 1 # 32]>(row);
-    source.to_hbm_view(
-        &mut device.tdma,
-        output.view_mut().tile::<m![TB], 1, m![1 #{!} 32, TA]>(row),
-    );
+    let source = input.tile::<m![TB], 1>(row);
+    source.to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![TB], 1>(row));
 }
 
 /// A rolled loop of 32 trips, each transposing one row of `input` into two outputs.
@@ -106,11 +103,8 @@ pub fn many_rows(
 ) -> HbmTensor<i8, Chip, m![LB, LA]> {
     let mut output = HbmTensor::<i8, Chip, m![LB, LA]>::new();
     for row in 0..2048 {
-        let source = input.tile::<m![LB], 1, m![LA, 1 # 2048]>(row);
-        source.to_hbm_view(
-            &mut device.tdma,
-            output.view_mut().tile::<m![LB], 1, m![1 #{!} 2048, LA]>(row),
-        );
+        let source = input.tile::<m![LB], 1>(row);
+        source.to_hbm_view(&mut device.tdma, output.view_mut().tile::<m![LB], 1>(row));
     }
     output
 }

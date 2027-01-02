@@ -19,14 +19,14 @@ pub fn software_pipelined(
     for pair in 0..Pairs::SIZE {
         let first = pair * 2;
         let second = first + 1;
-        let first_weight = weight.view().tile::<m![Group], 1, m![1 # 20, Out, Red]>(first);
+        let first_weight = weight.view().tile::<m![Group], 1>(first);
         let first_trf: TrfTensor<bf16, Chip, Cluster, Slice, m![Out], m![Red]> = device
             .sub
             .begin(first_weight)
             .fetch::<m![Out, Red / 16], m![Red % 16]>()
             .collect::<m![Out, Red / 16], m![Red % 16]>()
             .to_trf();
-        let second_weight = weight.view().tile::<m![Group], 1, m![1 # 20, Out, Red]>(second);
+        let second_weight = weight.view().tile::<m![Group], 1>(second);
         let second_trf: TrfTensor<bf16, Chip, Cluster, Slice, m![Out], m![Red]> = device
             .sub
             .begin(second_weight)
@@ -45,7 +45,7 @@ pub fn software_pipelined(
             .contract_lane::<m![1], m![Out]>(LaneMode::Interleaved)
             .cast::<bf16, m![Out # 16]>()
             .commit_trim::<m![Out]>()
-            .commit_view(output.view_mut().tile::<m![Group], 1, m![1 #{!} 20, Out]>(first));
+            .commit_view(output.view_mut().tile::<m![Group], 1>(first));
         device
             .main
             .begin(activation.view())
@@ -57,7 +57,7 @@ pub fn software_pipelined(
             .contract_lane::<m![1], m![Out]>(LaneMode::Interleaved)
             .cast::<bf16, m![Out # 16]>()
             .commit_trim::<m![Out]>()
-            .commit_view(output.view_mut().tile::<m![Group], 1, m![1 #{!} 20, Out]>(second));
+            .commit_view(output.view_mut().tile::<m![Group], 1>(second));
     }
 
     let mut result = HbmTensor::<bf16, Chip, m![Tok, Group, Out]>::new();

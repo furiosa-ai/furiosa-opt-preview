@@ -209,7 +209,7 @@ pub fn config_tile(input: TileInput) -> Result<(), TileError> {
         hole_fill,
     })?;
 
-    let requested = expected.normalize();
+    let (split, requested) = (split.normalize(), expected.normalize());
     if split == requested {
         Ok(())
     } else {
@@ -217,7 +217,8 @@ pub fn config_tile(input: TileInput) -> Result<(), TileError> {
     }
 }
 
-/// Derives the mapping of an indexed tile view.
+/// Derives the mapping of an indexed tile view, with the tile's hole as a factor of its own: an index
+/// list may be read through a leading hole, and not with the same cells as padding after the list.
 pub fn tile_mapping(input: TileMappingInput) -> Result<Mapping, TileError> {
     let TileMappingInput {
         index,
@@ -230,7 +231,7 @@ pub fn tile_mapping(input: TileMappingInput) -> Result<Mapping, TileError> {
         if len != 1 {
             return Err(TileError::SingletonLength { len });
         }
-        Ok(element.normalize())
+        Ok(element)
     } else {
         // A located axis may contain a padded final chunk whose live extent is not divisible by its stride.
         let stride = element.find_axis(&index).map_err(|_| TileError::IndexNotLocated {
@@ -259,8 +260,7 @@ pub fn tile_mapping(input: TileMappingInput) -> Result<Mapping, TileError> {
                             .padding(size, hole_fill)
                             .padding(*padding, *kind),
                     )
-                    .pair(below)
-                    .normalize());
+                    .pair(below));
             }
         }
         element

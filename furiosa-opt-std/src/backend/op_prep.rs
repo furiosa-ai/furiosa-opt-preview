@@ -217,10 +217,8 @@ mod tests {
         let mut device = Device::<Cpu>::new(Topology { chips: 1, pes: 4 }).unwrap();
         let source = HbmTensor::<i32, m![1], m![Capacity], Cpu>::from_value(&device.tdma, &Tensor::from_vec(0..512));
 
-        let loaded: DmTensor<i32, m![1], m![1], m![Tile / 2], m![Tile % 2], Cpu> = source
-            .view()
-            .tile::<m![Capacity / Tile], 1, m![Capacity / Tile = 1 # (Capacity / Tile), Capacity % Tile]>(1)
-            .to_dm(&mut device.tdma);
+        let loaded: DmTensor<i32, m![1], m![1], m![Tile / 2], m![Tile % 2], Cpu> =
+            source.view().tile::<m![Capacity / Tile], 1>(1).to_dm(&mut device.tdma);
 
         assert_eq!(loaded.inner.into_vec(), (128..256).collect::<Vec<_>>());
     }

@@ -57,9 +57,7 @@ pub fn stotrf_table_lookup_gemm(
 
     for g in 0..(Out::SIZE / 8) {
         // This group's 8 packed f4e2m1 weight rows, broadcast across the token-slices.
-        let weight_group = weight
-            .view()
-            .tile::<m![Out / 8], 1, m![1 # { Out::SIZE / 8 }, Out % 8, Red]>(g);
+        let weight_group = weight.view().tile::<m![Out / 8], 1>(g);
         let weight_dm: DmTensor<f4e2m1, Chip, GemmCl, TokSlice, m![Out % 8, Red]> =
             weight_group.to_dm(&mut device.tdma);
 
@@ -89,9 +87,7 @@ pub fn stotrf_table_lookup_gemm(
             .to_trf();
 
         // The group's 8 per-output-channel dequant scales, broadcast across the token-slices.
-        let scale_group = scale_all_dm
-            .view()
-            .tile::<m![Out / 8], 1, m![1 # { Out::SIZE / 8 }, Out % 8]>(g);
+        let scale_group = scale_all_dm.view().tile::<m![Out / 8], 1>(g);
         let scale_vrf: VrfTensor<f32, Chip, GemmCl, TokSlice, m![Out % 8]> = device
             .sub
             .begin(scale_group)
@@ -120,11 +116,7 @@ pub fn stotrf_table_lookup_gemm(
             .vector_final()
             .cast::<bf16, m![Out % 8 # 16]>()
             .commit_trim::<m![Out % 8]>()
-            .commit_view(
-                out_dm
-                    .view_mut()
-                    .tile::<m![Out / 8], 1, m![1 #{!} { Out::SIZE / 8 }, Out % 8]>(g),
-            );
+            .commit_view(out_dm.view_mut().tile::<m![Out / 8], 1>(g));
     }
 
     let mut out = HbmTensor::<bf16, Chip, m![Tok, Out]>::new();

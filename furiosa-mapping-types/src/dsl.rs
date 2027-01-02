@@ -339,12 +339,8 @@ where
     F: Count,
 {
     const SIZE: usize = F::SIZE;
-    const CONST: ConstMapping = if L::SIZE > 0 && F::SIZE > 0 && F::SIZE.is_multiple_of(L::SIZE) {
-        ConstMapping::of(Factor::Padding {
-            kind: KIND,
-            extent: F::SIZE / L::SIZE,
-        })
-        .concat(L::CONST)
+    const CONST: ConstMapping = if L::SIZE > 0 && F::SIZE >= L::SIZE {
+        L::CONST.pad(F::SIZE, KIND)
     } else {
         ConstMapping::of(Factor::Opaque { extent: F::SIZE })
     };

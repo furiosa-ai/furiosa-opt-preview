@@ -99,7 +99,7 @@ pub trait MappingExt: Sized {
     /// `self` (a `view_mut().tile()` hole) is tolerated as padding. Panics unless `piece` is in `self`.
     fn carve(&self, piece: &Self) -> Self;
     /// Narrows the axis at `stride` x `size` to its first `window` positions, restoring the rest as
-    /// `hole` padding.
+    /// `hole` padding, a factor of its own that [`Self::normalize`] may merge with what is inside.
     fn window_axis(
         &self,
         stride: usize,
@@ -302,10 +302,7 @@ impl MappingExt for Mapping {
         let (above, axis_and_below) = self.split_at(span).map_err(|_| error)?;
         // `span` is `stride * size`, so the axis divides the region the first split cut out.
         let (axis, below) = axis_and_below.split_at(stride).expect("a stride divides its own span");
-        Ok(above
-            .pair(axis.resize(window).padding(size, hole))
-            .pair(below)
-            .normalize())
+        Ok(above.pair(axis.resize(window).padding(size, hole)).pair(below))
     }
 
     fn find_axis(&self, axis: &Self) -> Result<usize, FindAxisError> {

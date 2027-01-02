@@ -24,17 +24,27 @@ How entries are written:
 - `M::CONST` is a mapping as a value that a `const` block can ask: a `ConstMapping` of `Factor`s that
   splits (`try_split_tail`, `try_prefix`), compares (`eq`, `contains_map`, `disjoint`, `shares_axis`)
   and lists its `factors`. Use it to choose a layout or refuse one at compile time, where
-  `M::to_value` answers at run time. Cells that are no product of digits, such as `m![A # 8]` with an
-  `A` of 3, are `Factor::Opaque`, which equals and contains nothing. `Ident::as_str` is `const`.
+  `M::to_value` answers at run time. `Factor::Padding` counts the `live` parts of its `extent`, so
+  `m![A # 8]` with an `A` of 3 is 3 parts of 8, and `Factor::end` places it. Cells that are no product
+  of digits, such as `m![[A, B] = 6]` with a `B` of 4, are `Factor::Opaque`, which equals and contains
+  nothing. `Ident::as_str` is `const`.
+- `m!` and `i!` take an axis type with generic arguments wherever they take an axis:
+  `m![Chunks<Windows<A, 8>>, B / Packet<D>]`, `i![Chunks<A>: at]`. Write it in place of
+  `{ Symbol<Chunks<A>> }`.
+- `Tiled<Index, Element, LEN, HOLE_FILL>` is the mapping of a tile, for a function that names the type
+  of a view that `tile` returns. Its `CONST` proves a `relabel` of the tile.
 - `relabel` on DM and HBM tensors, their views and VRF tensors is the safe `reshape`: it compiles
   where the two mappings prove that every element keeps its place and value. A transpose, a read of
-  padding, or a mapping with padding that no digit divides, such as `m![A # 8]` with an `A` of 3,
-  still needs `reshape` and a reason.
+  padding, or a mapping that cuts its digits, such as `m![[A, B] = 6]` with a `B` of 4, still needs
+  `reshape` and a reason.
 - The Vector Engine's stages have methods named for what they compute, on a stream
   (`x.narrow().mul(&gain).exp().widen()`) and on a pair (`x.mul(a, b).zip_add()`). They are the
   `vector_*` stages, and both spellings mix in one pass.
 - `reduce`, `reduce_slices` and `reduce_span` take a `ReduceOp` and reduce `i32` and `f32` alike, for
   a pass generic over `D: VeScalar`. A sum of `i32` saturates.
+- `ReduceSlices::reduce_slices::<OutTime>(ReduceOp::Sum)` takes its operator as an argument, which the
+  kernel compiler must know at compile time, and its slices from where the result goes. Leave out
+  `OutTime` too where the context fixes it, such as a return type.
 - `CommitScalar` lets a pass end in a scalar that its caller chooses, of those that the lanes hold or
   the Cast Engine rounds them to, except `i4`: `trim_as`, `pack_as` and `turn_as` cast where the
   scalar is narrower than the lanes, and `DmTensor::round_to` rounds a tensor. `D::Word` counts its
@@ -57,6 +67,11 @@ How entries are written:
 
 ### Changed
 
+- `tile` on HBM and DM views takes the index and the length, `tile::<Index, LEN>(start)`, and returns
+  a view of `Tiled<Index, Element, LEN, _>`. Why: the third argument could only repeat what the
+  source mapping and the other two decide. Migrate: drop it, and where a signature names the view's
+  mapping, add `.relabel::<Chip, Element2>()` on HBM or
+  `.relabel::<Chip, Cluster, Slice, Element2>()` on DM.
 - `HostBuffer::zero(len)` and `HostBuffer::copy(bytes)` (replacing `From<&T>`) return
   `Result<HostBuffer, Error>` and fail with `Error::Device` when page-locked allocation fails
   instead of silently falling back to pageable memory; `ToHost` on the NPU backend propagates the
@@ -172,7 +187,7 @@ How entries are written:
   TUC had run every command before it, the wait right before the transfer included, and the
   transfer's first requests waited for the core: such a transfer now takes as long as the DMA
   engine does, up to a quarter less.
-- A data-memory tile at a constant start, such as `view().tile::<A, 1, _>(1)`, is addressed at a
+- A data-memory tile at a constant start, such as `view().tile::<A, 1>(1)`, is addressed at a
   static offset of its tensor: the core no longer computes its index and the address of each
   command that reads it, which a loop reading the tile paid on every trip. A tile the kernel writes
   keeps its index.
@@ -343,8 +358,8 @@ How entries are written:
   `chip_shuffle` or `cluster_swap` redistribution or a `to_dm_view` copy, moves only the live
   slices: the PE where the live slices end moves its live part, and a PE holding only padding
   issues nothing. It moved the whole padded extent, so 160 live slices of 256 cost as much as 256.
-- A command over a group of tiles that a loop lands one a trip, such as `tile::<m![T / 4], 1, ..>(g)`
-  of a table landed by `tile::<m![T], 1, ..>(t)`, waits only for the landings of its own tiles,
+- A command over a group of tiles that a loop lands one a trip, such as `tile::<m![T / 4], 1>(g)`
+  of a table landed by `tile::<m![T], 1>(t)`, waits only for the landings of its own tiles,
   when the landing's completion windows divide into the groups. It waited for every landing.
 
 ### Added

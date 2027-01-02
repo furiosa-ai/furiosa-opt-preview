@@ -29,8 +29,8 @@ pub fn runtime_if_scalar_index(
     for i in 0..2 {
         let half: usize = if i == 0 { 0 } else { 1 };
         let off = (half + 1) * 16 - 16;
-        let src = input.view().tile::<m![B], 16, m![B = 16 # 32]>(off);
-        let dst = output.view_mut().tile::<m![B], 16, m![B = 16 #{!} 32]>(off);
+        let src = input.view().tile::<m![B], 16>(off);
+        let dst = output.view_mut().tile::<m![B], 16>(off);
         src.to_dm_view(&mut device.tdma, dst);
     }
     output.to_hbm(&mut device.tdma)

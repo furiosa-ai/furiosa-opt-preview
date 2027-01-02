@@ -52,8 +52,10 @@ pub fn overflowing_add_flag(device: &mut Device, input_hbm: &HbmTensor<i8, Chip,
     for i in 0..2usize {
         let (off, overflow) = i.overflowing_add(0);
         let off = if overflow { 0 } else { off * 128 };
-        let src = input.view().tile::<m![N / 4], 128, m![N = 512 # 1024]>(off);
-        let dst = output.view_mut().tile::<m![N / 4], 128, m![N = 512 #{!} 1024]>(off);
+        let src = input.view().slice_tile::<m![N / 4], 128, m![N / 4 = 128 # 256]>(off);
+        let dst = output
+            .view_mut()
+            .slice_tile::<m![N / 4], 128, m![N / 4 = 128 #{!} 256]>(off);
         src.to_dm_view(&mut device.tdma, dst);
     }
     output.to_hbm(&mut device.tdma)
@@ -67,8 +69,10 @@ pub fn overflowing_sub_flag(device: &mut Device, input_hbm: &HbmTensor<i8, Chip,
     for i in 0..2usize {
         let (off, overflow) = (i * 128).overflowing_sub(0);
         let off = if overflow { 0 } else { off };
-        let src = input.view().tile::<m![N / 4], 128, m![N = 512 # 1024]>(off);
-        let dst = output.view_mut().tile::<m![N / 4], 128, m![N = 512 #{!} 1024]>(off);
+        let src = input.view().slice_tile::<m![N / 4], 128, m![N / 4 = 128 # 256]>(off);
+        let dst = output
+            .view_mut()
+            .slice_tile::<m![N / 4], 128, m![N / 4 = 128 #{!} 256]>(off);
         src.to_dm_view(&mut device.tdma, dst);
     }
     output.to_hbm(&mut device.tdma)
@@ -82,8 +86,10 @@ pub fn overflowing_mul_flag(device: &mut Device, input_hbm: &HbmTensor<i8, Chip,
     for i in 0..2usize {
         let (off, overflow) = i.overflowing_mul(128);
         let off = if overflow { 0 } else { off };
-        let src = input.view().tile::<m![N / 4], 128, m![N = 512 # 1024]>(off);
-        let dst = output.view_mut().tile::<m![N / 4], 128, m![N = 512 #{!} 1024]>(off);
+        let src = input.view().slice_tile::<m![N / 4], 128, m![N / 4 = 128 # 256]>(off);
+        let dst = output
+            .view_mut()
+            .slice_tile::<m![N / 4], 128, m![N / 4 = 128 #{!} 256]>(off);
         src.to_dm_view(&mut device.tdma, dst);
     }
     output.to_hbm(&mut device.tdma)

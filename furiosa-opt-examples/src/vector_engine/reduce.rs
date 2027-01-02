@@ -385,3 +385,70 @@ pub fn ve_inter_slice_reduce_promote_f32(
 
     result.to_hbm(&mut device.tdma)
 }
+
+// =============================================================================
+// Inter-slice reduce under an operator passed as a value
+// =============================================================================
+
+/// The sum after intra-slice operators, under the engine's `f32` operator.
+#[device(chip = 1)]
+pub fn ve_reduce_slices_sum_f32(
+    device: &mut Device,
+    input: &HbmTensor<f32, Chip, m![R, A]>,
+) -> HbmTensor<f32, Chip, m![A]> {
+    let input_dm = input.to_dm::<Cluster, m![A / 8, R], m![A % 8]>(&mut device.tdma);
+
+    let result: DmTensor<f32, Chip, Cluster, m![A / 8, 1 # 4], m![A % 8]> = device
+        .main
+        .begin(input_dm.view())
+        .fetch::<m![1], m![A % 8]>()
+        .collect::<m![1], m![A % 8]>()
+        .vector_init()
+        .plain()
+        .narrow()
+        .widen()
+        .reduce_slices::<m![1]>(ReduceOp::Sum)
+        .vector_final()
+        .commit_trim::<m![A % 8]>()
+        .commit();
+
+    result.to_hbm(&mut device.tdma)
+}
+
+/// The slices of a cell combined under the operator that the caller passes.
+fn reduce_cells(
+    device: &mut Device,
+    input: &HbmTensor<i32, Chip, m![R, A]>,
+    by: ReduceOp,
+) -> HbmTensor<i32, Chip, m![A]> {
+    let input_dm = input.to_dm::<Cluster, m![A / 8, R], m![A % 8]>(&mut device.tdma);
+
+    let result: DmTensor<i32, Chip, Cluster, m![A / 8, 1 # 4], m![A % 8]> = device
+        .main
+        .begin(input_dm.view())
+        .fetch::<m![1], m![A % 8]>()
+        .collect::<m![1], m![A % 8]>()
+        .vector_init()
+        .reduce_slices::<m![1]>(by)
+        .vector_final()
+        .commit_trim::<m![A % 8]>()
+        .commit();
+
+    result.to_hbm(&mut device.tdma)
+}
+
+#[device(chip = 1)]
+pub fn ve_reduce_slices_sum_i32(
+    device: &mut Device,
+    input: &HbmTensor<i32, Chip, m![R, A]>,
+) -> HbmTensor<i32, Chip, m![A]> {
+    reduce_cells(device, input, ReduceOp::Sum)
+}
+
+#[device(chip = 1)]
+pub fn ve_reduce_slices_max_i32(
+    device: &mut Device,
+    input: &HbmTensor<i32, Chip, m![R, A]>,
+) -> HbmTensor<i32, Chip, m![A]> {
+    reduce_cells(device, input, ReduceOp::Max)
+}

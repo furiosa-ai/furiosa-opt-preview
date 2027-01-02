@@ -103,8 +103,8 @@ pub fn fetch_slice_lift_dynamic_view(
 
     for window_index in 0..2 {
         let offset: usize = if window_index == 0 { 0 } else { 16 };
-        let window = dm.view().tile::<m![Win], 16, m![H, Win = 16 # 32]>(offset);
-        let out_window = result.view_mut().tile::<m![Win], 16, m![Win = 16 #{!} 32]>(offset);
+        let window = dm.view().tile::<m![Win], 16>(offset);
+        let out_window = result.view_mut().tile::<m![Win], 16>(offset);
 
         device
             .main
@@ -131,8 +131,8 @@ pub fn fetch_sub_slice_lift_dynamic_view(
 
     for window_index in 0..2 {
         let offset: usize = if window_index == 0 { 0 } else { 16 };
-        let window = dm.view().tile::<m![Win], 16, m![H, Win = 16 # 32]>(offset);
-        let out_window = result.view_mut().tile::<m![Win], 16, m![Win = 16 #{!} 32]>(offset);
+        let window = dm.view().tile::<m![Win], 16>(offset);
+        let out_window = result.view_mut().tile::<m![Win], 16>(offset);
 
         device
             .sub

@@ -66,7 +66,7 @@ pub enum Extent {
     /// A literal or escaped constant.
     Const(Num),
     /// An axis, named the same way a mapping names one.
-    Axis(String),
+    Axis(proc_macro2::TokenStream),
     /// A parenthesized mapping, whose own extent is the factor. `Width / (Width / 512)` divides
     /// by however many 512-wide tiles `Width` holds without naming that count.
     Mapping(Box<Mapping>),
@@ -81,10 +81,7 @@ impl Extent {
                 let value = num.expand();
                 quote! { #path Broadcast<#value> }
             }
-            Self::Axis(name) => {
-                let ident = proc_macro2::Ident::new(name, proc_macro2::Span::call_site());
-                quote! { #path Symbol<#ident> }
-            }
+            Self::Axis(axis) => quote! { #path Symbol<#axis> },
             Self::Mapping(mapping) => mapping.expand(),
         }
     }
@@ -125,7 +122,7 @@ pub enum Mapping {
         size: usize,
     },
     Symbol {
-        symbol: String,
+        symbol: proc_macro2::TokenStream,
     },
     Stride {
         inner: Box<Self>,
@@ -160,10 +157,7 @@ impl Mapping {
             Self::Broadcast { size } => {
                 quote! { Broadcast<#size> }
             }
-            Self::Symbol { symbol } => {
-                let sym_ident = proc_macro2::Ident::new(symbol, proc_macro2::Span::call_site());
-                quote! { Symbol<#sym_ident> }
-            }
+            Self::Symbol { symbol } => quote! { Symbol<#symbol> },
             Self::Stride {
                 inner: left,
                 stride: value,
@@ -213,21 +207,18 @@ impl Mapping {
     pub fn expand_as_index(&self, value: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         match self {
             Self::Symbol { symbol } => {
-                let sym_ident = proc_macro2::Ident::new(symbol, proc_macro2::Span::call_site());
-                let size_expr = quote! { <#sym_ident as m::AxisName>::SIZE };
                 quote! {
                     {
                         use ::furiosa_mapping as m;
-                        const SIZE: usize = #size_expr;
                         let mut index = m::Index::new();
                         index.add_term(
                             m::Term {
                                 inner: m::Atom::Symbol {
-                                    symbol: m::Ident::new(#symbol),
-                                    size: SIZE,
+                                    symbol: <#symbol as m::AxisName>::NAME,
+                                    size: <#symbol as m::AxisName>::SIZE,
                                 },
                                 stride: 1,
-                                modulo: SIZE,
+                                modulo: <#symbol as m::AxisName>::SIZE,
                             },
                             #value
                         );
